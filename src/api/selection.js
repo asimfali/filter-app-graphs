@@ -52,16 +52,44 @@ export const selectionApi = {
     },
 
     async fanChartSelect(qRef, pvRef, productFilter = '', nAbove = 3, nBelow = 0, qMax = null, pvMax = null) {
+        const body = {
+            q_ref: qRef,
+            pv_ref: pvRef,
+            product_filter: productFilter,
+            n_above: nAbove,
+            n_below: nBelow,
+            include_curves: true,
+        };
+        if (qMax != null) body.q_max = qMax;
+        if (pvMax != null) body.pv_max = pvMax;
         const res = await apiFetch(`${BASE}/fan-charts/select/`, {
             method: 'POST',
-            body: JSON.stringify({
-                q_ref: qRef,
-                pv_ref: pvRef,
-                product_filter: productFilter,
-                n_above: nAbove,
-                n_below: nBelow,
-                include_curves: true,
-            }),
+            body: JSON.stringify(body),
+        });
+        return { ok: res.ok, data: await res.json() };
+    },
+
+    async fanChartDuplicate(chartId, payload = {}) {
+        const res = await apiFetch(`${BASE}/fan-charts/${chartId}/duplicate/`, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+        return { ok: res.ok, data: await res.json() };
+    },
+
+    async fanChartUploadBackground(chartId, file) {
+        const form = new FormData();
+        form.append('image', file);
+        const res = await apiFetch(`${BASE}/fan-charts/${chartId}/background/`, {
+            method: 'POST',
+            body: form,
+        });
+        return { ok: res.ok, data: await res.json() };
+    },
+
+    async fanChartDeleteBackground(chartId) {
+        const res = await apiFetch(`${BASE}/fan-charts/${chartId}/background/`, {
+            method: 'DELETE',
         });
         return { ok: res.ok, data: await res.json() };
     },

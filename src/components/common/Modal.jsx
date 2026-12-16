@@ -12,7 +12,7 @@ const MAX_WIDTH_CLS = {
 export default function Modal({
     title, subtitle, onClose, children, wide, maxWidth,
     scrollBody, closeOnBackdropClick, footer, headerExtra,
-    bodyClassName, forceDark,
+    bodyClassName, forceDark, fullscreen,
 }) {
     const width = maxWidth ?? (wide ? '2xl' : 'md');
     const cardBg = forceDark ? 'bg-neutral-900' : 'bg-white dark:bg-neutral-900';
@@ -24,12 +24,13 @@ export default function Modal({
 
     return (
         <div
-            className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4"
+            className={`fixed inset-0 bg-black/40 flex items-center justify-center z-50 ${fullscreen ? 'p-0' : 'p-4'}`}
             onClick={closeOnBackdropClick ? (e) => { if (e.target === e.currentTarget) onClose(); } : undefined}
         >
-            <div className={`${cardBg} ${cardBorder} rounded-xl shadow-xl w-full
-                            ${MAX_WIDTH_CLS[width] ?? MAX_WIDTH_CLS.md}
-                            ${scrollBody ? 'max-h-[90vh] flex flex-col' : ''}`}>
+            <div className={`${cardBg} ${cardBorder} shadow-xl w-full
+                            ${fullscreen
+                                ? 'h-screen max-w-none rounded-none flex flex-col'
+                                : `rounded-xl ${MAX_WIDTH_CLS[width] ?? MAX_WIDTH_CLS.md} ${scrollBody ? 'max-h-[90vh] flex flex-col' : ''}`}`}>
                 <div className={`flex items-center justify-between px-5 py-4 border-b
                                 ${headerBorder} shrink-0`}>
                     <div>

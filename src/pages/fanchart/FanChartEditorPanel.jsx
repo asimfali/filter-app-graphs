@@ -1,3 +1,5 @@
+/* eslint-disable react/prop-types */
+import { useState } from 'react'
 import FanChartEditor from '../../components/common/FanChartEditor'
 import ConfirmModal from '../../components/common/ConfirmModal'
 import NetworkCurvePanel from '../../components/fanchart/NetworkCurvePanel'
@@ -5,10 +7,83 @@ import AxisSettingsPanel from '../../components/fanchart/AxisSettingsPanel'
 import CreateChartModal from '../../components/fanchart/CreateChartModal'
 import AddCurveModal from '../../components/fanchart/AddCurveModal'
 import FanChartLegend from '../../components/fanchart/FanChartLegend'
+import LayersPanel from '../../components/fanchart/LayersPanel'
+import CurvesPanel from '../../components/fanchart/CurvesPanel'
+import AnnotationsPanel from '../../components/fanchart/AnnotationsPanel'
+import BackgroundPanel from '../../components/fanchart/BackgroundPanel'
+import TracingPanel from '../../components/fanchart/TracingPanel'
+import PointInspector from '../../components/fanchart/PointInspector'
+import DuplicateChartModal from '../../components/fanchart/DuplicateChartModal'
 import { selectionApi } from '../../api/selection'
-import { CURVE_COLORS } from './constants'
+import { getPrimaryAxes } from './chartMath'
 
 export default function FanChartEditorPanel({ editor }) {
+  const [showDuplicate, setShowDuplicate] = useState(false)
+  const [snapEnabled, setSnapEnabled] = useState(false)
+
+  const selectedCurve = editor.selectedPoint
+    ? (editor.chartData || []).find(c => String(c.id) === String(editor.selectedPoint.curveId))
+    : null
+  const selectedPointData = selectedCurve && editor.selectedPoint
+    ? selectedCurve.points?.[editor.selectedPoint.pointIndex]
+    : null
+  const selectedLayerLocked = selectedCurve
+    ? editor.layerSettings.layers?.[selectedCurve.curve_type]?.locked === true
+    : false
+
+  const activeCurve = (editor.chartData || []).find(
+    c => String(c.id) === String(editor.activeCurveId),
+  )
+  const { xAxis: primaryXAxis, yAxis: primaryYAxis } = getPrimaryAxes(editor.axes)
+  const primaryScaleType = primaryYAxis?.scale_type ?? primaryXAxis?.scale_type ?? 'log'
+
+  const handleAxisApply = (updates) => {
+    if (updates.axes) editor.setAxes(updates.axes)
+    editor.setSelectedChart(prev => ({ ...prev, ...updates }))
+    if (!String(editor.selectedChart.id).startsWith('new_')) {
+      const payload = {
+        x_min: updates.x_min,
+        x_max: updates.x_max,
+        y_min: updates.y_min,
+        y_max: updates.y_max,
+        scale_type: updates.scale_type,
+        x_label: updates.x_label,
+        y_label: updates.y_label,
+        x_scale_factor: updates.x_scale_factor ?? 1.0,
+        y_scale_factor: updates.y_scale_factor ?? 1.0,
+        display_factor_x: updates.display_factor_x ?? 1.0,
+        display_factor_y: updates.display_factor_y ?? 1.0,
+        axes: updates.axes,
+        // curves не передаём — бэкенд не трогает кривые
+      }
+      selectionApi.fanChartSave(editor.selectedChart.id, payload)
+    }
+  }
+
+  const handleAxisApplyAll = (updates) => {
+    // Применяем метаданные ко всем графикам в списке
+    editor.charts.forEach(chart => {
+      if (String(chart.id).startsWith('new_')) return
+      selectionApi.fanChartSave(chart.id, {
+        x_min: updates.x_min,
+        x_max: updates.x_max,
+        y_min: updates.y_min,
+        y_max: updates.y_max,
+        scale_type: updates.scale_type,
+        x_label: updates.x_label,
+        y_label: updates.y_label,
+        x_scale_factor: updates.x_scale_factor ?? 1.0,
+        y_scale_factor: updates.y_scale_factor ?? 1.0,
+        display_factor_x: updates.display_factor_x ?? 1.0,
+        display_factor_y: updates.display_factor_y ?? 1.0,
+        axes: updates.axes,
+        // curves не передаём
+      })
+    })
+    if (updates.axes) editor.setAxes(updates.axes)
+    editor.setSelectedChart(prev => ({ ...prev, ...updates }))
+  }
+
   return (
     <>
       {/* Поиск */}
@@ -33,6 +108,39 @@ export default function FanChartEditorPanel({ editor }) {
           + Новый график
         </button>
       </div>
+
+      {editor.selectedChart && editor.mode === 'edit' && (
+        <div className="space-y-2">
+          <BackgroundPanel
+            image={editor.backgroundImage}
+            calibration={editor.backgroundCalibration}
+            uploading={editor.backgroundUploading}
+            show={editor.showBackground}
+            setShow={editor.setShowBackground}
+            opacity={editor.backgroundOpacity}
+            setOpacity={editor.setBackgroundOpacity}
+            axes={editor.axes}
+            onUpload={editor.handleBackgroundUpload}
+            onDelete={editor.handleBackgroundDelete}
+            onCalibrationApply={editor.applyCalibration}
+          />
+          <TracingPanel
+            image={editor.backgroundImage}
+            calibration={editor.backgroundCalibration}
+            traceMode={editor.traceMode}
+            setTraceMode={editor.setTraceMode}
+            anchors={editor.traceAnchors}
+            setAnchors={editor.setTraceAnchors}
+            preview={editor.tracePreview}
+            setPreview={editor.setTracePreview}
+            activeCurveId={editor.activeCurveId}
+            activeCurveLabel={activeCurve?.label}
+            activeLayerType={activeCurve?.curve_type ?? editor.activeLayer}
+            axes={editor.axes}
+            onApplyPoints={editor.handleApplyTracePoints}
+          />
+        </div>
+      )}
 
       <div ref={editor.containerRef} className="flex gap-6 items-start">
         {/* Список графиков */}
@@ -78,7 +186,7 @@ export default function FanChartEditorPanel({ editor }) {
 
         {/* Область графика */}
         {editor.chartData !== null && (
-          <div className="flex-1 space-y-4">
+          <div className="flex-1 space-y-4 min-w-0">
             {/* Тулбар */}
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="text-sm text-gray-600 dark:text-gray-400">
@@ -88,7 +196,7 @@ export default function FanChartEditorPanel({ editor }) {
                   <span className="ml-2 text-xs text-gray-400">(лог. шкала)</span>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 {editor.mode === 'edit' && (
                   <button onClick={() => editor.setShowAddCurve(true)}
                     className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white
@@ -111,57 +219,21 @@ export default function FanChartEditorPanel({ editor }) {
                     {editor.saving ? 'Сохранение...' : editor.saveStatus === 'ok' ? '✓ Сохранено' : 'Сохранить'}
                   </button>
                 )}
-                {editor.mode === 'edit' && editor.chartData.length > 0 && (
-                  <div className="flex flex-col gap-1">
-                    {editor.chartData.map(c => {
-                      const isSelected = editor.activeCurveId == c.id
-                      const curveColor = (c.color || CURVE_COLORS[c.curve_type]) ?? '#374151'
-                      return (
-                        <div key={c.id}
-                          className={`flex items-center gap-2 px-2 py-1 rounded-lg border cursor-pointer transition-colors
-        ${isSelected
-                              ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
-                              : 'border-gray-200 dark:border-gray-700 hover:border-blue-300'
-                            }`}
-                          onClick={() => editor.setActiveCurveId(String(c.id))}
-                        >
-                          {/* Цветовой пикер */}
-                          <input
-                            type="color"
-                            value={curveColor}
-                            onClick={e => e.stopPropagation()}
-                            onChange={e => {
-                              editor.setChartData(prev => prev.map(curve =>
-                                // eslint-disable-next-line eqeqeq
-                                curve.id == c.id ? { ...curve, color: e.target.value } : curve
-                              ))
-                            }}
-                            className="w-6 h-6 rounded cursor-pointer border-0 bg-transparent p-0 shrink-0"
-                            title="Изменить цвет"
-                          />
-                          <input
-                            type="text"
-                            value={c.label || ''}
-                            onClick={e => e.stopPropagation()}
-                            onChange={e => {
-                              editor.setChartData(prev => prev.map(curve =>
-                                // eslint-disable-next-line eqeqeq
-                                curve.id == c.id ? { ...curve, label: e.target.value } : curve
-                              ))
-                            }}
-                            className="text-xs bg-transparent border-b border-gray-300 dark:border-gray-600
-         focus:outline-none focus:border-blue-500
-         text-gray-700 dark:text-gray-300 w-28 truncate"
-                            placeholder={c.curve_type}
-                          />
-                        </div>
-                      )
-                    })}
-                  </div>
+                {editor.mode === 'edit' && editor.selectedChart?.id
+                  && !String(editor.selectedChart.id).startsWith('new_') && (
+                  <button
+                    onClick={() => setShowDuplicate(true)}
+                    disabled={editor.duplicating}
+                    className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
+                      text-gray-600 dark:text-gray-300 hover:border-blue-400 disabled:opacity-50"
+                    title="Сохранить как копию графика (со всеми кривыми, подложкой, осями и выносками)"
+                  >
+                    Сохранить как копию
+                  </button>
                 )}
                 {editor.mode === 'edit' && editor.activeCurveId && (
                   <div className="flex gap-1 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-lg">
-                    {[['move', '✥ Двигать'], ['add', '+ Точка']].map(([val, label]) => (
+                    {[['move', '✥ Двигать'], ['add', '+ Точка'], ['pan', '✋ Сдвиг']].map(([val, label]) => (
                       <button key={val} onClick={() => editor.setEditTool(val)}
                         className={`px-3 py-1 rounded text-xs transition-colors
       ${editor.editTool === val
@@ -171,6 +243,32 @@ export default function FanChartEditorPanel({ editor }) {
                         {label}
                       </button>
                     ))}
+                  </div>
+                )}
+                {editor.mode === 'edit' && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={editor.undo}
+                      disabled={!editor.canUndo}
+                      title="Отменить (undo)"
+                      className="px-2 py-1.5 text-xs rounded border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 disabled:opacity-40"
+                    >↶</button>
+                    <button
+                      type="button"
+                      onClick={editor.redo}
+                      disabled={!editor.canRedo}
+                      title="Повторить (redo)"
+                      className="px-2 py-1.5 text-xs rounded border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 disabled:opacity-40"
+                    >↷</button>
+                    <label className="flex items-center gap-1 text-[11px] text-gray-500 px-1">
+                      <input
+                        type="checkbox"
+                        checked={snapEnabled}
+                        onChange={e => setSnapEnabled(e.target.checked)}
+                      />
+                      привязка
+                    </label>
                   </div>
                 )}
                 <div className="flex gap-1 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-lg">
@@ -201,47 +299,60 @@ export default function FanChartEditorPanel({ editor }) {
             {editor.showAxisSettings && editor.selectedChart && (
               <AxisSettingsPanel
                 chart={editor.selectedChart}
-                onApply={(updates) => {
-                  editor.setSelectedChart(prev => ({ ...prev, ...updates }))
-                  if (!String(editor.selectedChart.id).startsWith('new_')) {
-                    selectionApi.fanChartSave(editor.selectedChart.id, {
-                      x_min: updates.x_min,
-                      x_max: updates.x_max,
-                      y_min: updates.y_min,
-                      y_max: updates.y_max,
-                      scale_type: updates.scale_type,
-                      x_label: updates.x_label,
-                      y_label: updates.y_label,
-                      x_scale_factor: updates.x_scale_factor ?? 1.0,
-                      y_scale_factor: updates.y_scale_factor ?? 1.0,
-                      display_factor_x: updates.display_factor_x ?? 1.0,
-                      display_factor_y: updates.display_factor_y ?? 1.0,
-                      // curves не передаём — бэкенд не трогает кривые
-                    })
-                  }
-                }}
-                onApplyAll={(updates) => {
-                  // Применяем метаданные ко всем графикам в списке
-                  editor.charts.forEach(chart => {
-                    if (String(chart.id).startsWith('new_')) return
-                    selectionApi.fanChartSave(chart.id, {
-                      x_min: updates.x_min,
-                      x_max: updates.x_max,
-                      y_min: updates.y_min,
-                      y_max: updates.y_max,
-                      scale_type: updates.scale_type,
-                      x_label: updates.x_label,
-                      y_label: updates.y_label,
-                      x_scale_factor: updates.x_scale_factor ?? 1.0,
-                      y_scale_factor: updates.y_scale_factor ?? 1.0,
-                      display_factor_x: updates.display_factor_x ?? 1.0,
-                      display_factor_y: updates.display_factor_y ?? 1.0,
-                      // curves не передаём
-                    })
-                  })
-                  // Текущий чарт тоже обновляем локально
-                  editor.setSelectedChart(prev => ({ ...prev, ...updates }))
-                }}
+                axes={editor.axes}
+                layerSettings={editor.layerSettings}
+                onApply={handleAxisApply}
+                onApplyAll={handleAxisApplyAll}
+              />
+            )}
+
+            {/* Слои, кривые, выноски */}
+            <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+              <LayersPanel
+                layerSettings={editor.layerSettings}
+                activeLayer={editor.activeLayer}
+                onSelectLayer={editor.setActiveLayer}
+                onChange={(next) => editor.setLayerSettings(next)}
+                curves={editor.chartData || []}
+              />
+              <CurvesPanel
+                curves={editor.chartData || []}
+                activeLayer={editor.activeLayer}
+                activeCurveId={editor.activeCurveId}
+                layerSettings={editor.layerSettings}
+                clipboard={editor.curveClipboard}
+                onSelectCurve={editor.handleSelectCurve}
+                onCurveUpdate={editor.handleCurveUpdate}
+                onCopyCurve={editor.handleCopyCurve}
+                onPasteCurve={editor.pasteCurveFromClipboard}
+                onDuplicateCurve={editor.handleDuplicateCurve}
+                onDeleteCurve={editor.handleDeleteCurve}
+                onAddCurve={() => editor.setShowAddCurve(true)}
+              />
+              <AnnotationsPanel
+                annotations={editor.annotations}
+                curves={editor.chartData || []}
+                onAdd={() => editor.addAnnotation()}
+                onUpdate={editor.updateAnnotation}
+                onDelete={editor.deleteAnnotation}
+              />
+            </div>
+
+            {selectedPointData && selectedCurve && editor.selectedPoint && !selectedLayerLocked && (
+              <PointInspector
+                point={selectedPointData}
+                pointIndex={editor.selectedPoint.pointIndex}
+                curveLabel={selectedCurve.label}
+                onUpdate={(patch) => editor.handleUpdatePoint(
+                  editor.selectedPoint.curveId,
+                  editor.selectedPoint.pointIndex,
+                  patch,
+                )}
+                onDelete={() => editor.handleDeletePoint(
+                  editor.selectedPoint.curveId,
+                  editor.selectedPoint.pointIndex,
+                )}
+                onClose={() => editor.setSelectedPoint(null)}
               />
             )}
 
@@ -258,9 +369,28 @@ export default function FanChartEditorPanel({ editor }) {
                 activeCurveId={editor.mode === 'edit' ? editor.activeCurveId : null}
                 editTool={editor.mode === 'edit' ? editor.editTool : 'move'}
                 onAddPoint={editor.handleAddPoint}
+                onInsertPoint={editor.mode === 'edit' ? editor.handleInsertPoint : null}
                 operatingPoint={editor.operatingPoint}
                 xLabel={editor.selectedChart?.x_label ?? 'Q, тыс.м³/ч'}
                 yLabel={editor.selectedChart?.y_label ?? 'Pv, Па'}
+                axes={editor.axes}
+                layerSettings={editor.layerSettings}
+                activeLayer={editor.activeLayer}
+                annotations={editor.annotations}
+                onUpdateAnnotation={(id, patch) => editor.updateAnnotation(id, patch, { record: false })}
+                onBeforeEdit={editor.recordHistory}
+                snapEnabled={snapEnabled}
+                selectedPoint={editor.mode === 'edit' ? editor.selectedPoint : null}
+                onSelectPoint={editor.mode === 'edit' ? editor.handleSelectPoint : null}
+                backgroundImage={editor.backgroundImage}
+                backgroundCalibration={editor.backgroundCalibration}
+                backgroundVisible={editor.mode === 'edit' && editor.showBackground}
+                backgroundOpacity={editor.backgroundOpacity}
+                traceMode={editor.mode === 'edit' && editor.traceMode}
+                traceAnchors={editor.traceAnchors}
+                tracePreview={editor.tracePreview}
+                onTraceClick={(pt) => editor.setTraceAnchors(prev => [...prev, pt])}
+                chartKey={editor.selectedChart?.id}
               />
             </div>
 
@@ -270,7 +400,7 @@ export default function FanChartEditorPanel({ editor }) {
                 chartId={editor.selectedChart?.id}
                 onNetworkCurve={editor.setNetworkCurve}
                 onOperatingPoint={editor.setOperatingPoint}
-                scaleType={editor.scaleType}
+                scaleType={primaryScaleType}
                 xLabel={editor.selectedChart?.x_label ?? 'Q, тыс.м³/ч'}
                 yLabel={editor.selectedChart?.y_label ?? 'Pv, Па'}
                 xScaleFactor={editor.selectedChart?.x_scale_factor ?? 1.0}
@@ -313,8 +443,21 @@ export default function FanChartEditorPanel({ editor }) {
       )}
       {editor.showAddCurve && (
         <AddCurveModal
+          defaultCurveType={editor.activeLayer}
           onAdd={editor.handleCurveAdded}
           onClose={() => editor.setShowAddCurve(false)}
+        />
+      )}
+      {showDuplicate && editor.selectedChart && (
+        <DuplicateChartModal
+          chart={editor.selectedChart}
+          loading={editor.duplicating}
+          onConfirm={async (payload) => {
+            const res = await editor.handleDuplicateChart(payload)
+            if (res.ok) setShowDuplicate(false)
+            return res
+          }}
+          onClose={() => setShowDuplicate(false)}
         />
       )}
     </>

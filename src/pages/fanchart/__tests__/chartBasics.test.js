@@ -1,0 +1,238 @@
+import { describe, it, expect } from 'vitest'
+import {
+  createDefaultCalibration,
+  defaultLayerSettings,
+  defaultPrimaryAxes,
+  normalizeAnnotations,
+  normalizeAxes,
+  normalizeCalibration,
+  normalizeLayerSettings,
+} from '../chartConfig'
+import {
+  buildScale,
+  calibrationAspectRatio,
+  calibrationImageTransform,
+  createViewScales,
+  dataToPixel,
+  getLayerAxes,
+  getPrimaryAxes,
+  imagePixelToLayerData,
+  panView,
+  pixelToData,
+  resolveAnnotationAnchor,
+  zoomAtPoint,
+} from '../chartMath'
+
+describe('chartConfig — нормализация', () => {
+  it('старый график без axes получает дефолтные X/Y оси из scale_type и границ', () => {
+    const axes = normalizeAxes(null, {
+      xDomain: [0.3, 2], yDomain: [60, 1000], scaleType: 'linear',
+      xLabel: 'Q', yLabel: 'Pv',
+    })
+    const { xAxis, yAxis } = getPrimaryAxes(axes)
+    expect(xAxis).toMatchObject({ min: 0.3, max: 2, scale_type: 'linear', label: 'Q' })
+    expect(yAxis).toMatchObject({ min: 60, max: 1000, scale_type: 'linear', label: 'Pv' })
+    expect(axes.layer_axes.PRESSURE).toEqual({ x_axis: 'x', y_axis: 'y' })
+  })
+
+  it('нормализует независимые шкалы X/Y и чинит битые привязки слоёв', () => {
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', label: 'Q', scale_type: 'linear', min: 0, max: 10 },
+        { id: 'y', orientation: 'left', label: 'Pv', scale_type: 'log', min: 1, max: 100 },
+        { id: 'eta', orientation: 'right', label: 'η', scale_type: 'linear', min: 0, max: 1 },
+      ],
+      layer_axes: { EFFICIENCY: { x_axis: 'x', y_axis: 'eta' }, POWER: { x_axis: 'nope', y_axis: 'y' } },
+    })
+    expect(axes.items.find(a => a.id === 'x').scale_type).toBe('linear')
+    expect(axes.items.find(a => a.id === 'y').scale_type).toBe('log')
+    expect(getLayerAxes(axes, 'EFFICIENCY').yAxis.id).toBe('eta')
+    expect(axes.layer_axes.POWER.x_axis).toBe('x')
+    expect(axes.layer_axes.TIP_SPEED).toEqual({ x_axis: 'x', y_axis: 'y' })
+  })
+
+  it('layerSettings: мержит частичные значения, ограничивает opacity и добавляет недостающие слои', () => {
+    const ls = normalizeLayerSettings({
+      order: ['EFFICIENCY'],
+      layers: { EFFICIENCY: { visible: false, opacity: 5, locked: true } },
+    })
+    expect(ls.order[0]).toBe('EFFICIENCY')
+    expect(ls.order).toContain('PRESSURE')
+    expect(ls.layers.EFFICIENCY).toMatchObject({ visible: false, locked: true, opacity: 1 })
+    expect(ls.layers.PRESSURE.visible).toBe(true)
+    expect(defaultLayerSettings().order).toHaveLength(5)
+  })
+
+  it('аннотации нормализуются и получают дефолты', () => {
+    const list = normalizeAnnotations([
+      { id: 'a', text: 'n=1', curve_id: 'c1', point_index: 0, anchor: { x: 1, y: 2 }, label: { x: 3, y: 4 } },
+    ])
+    expect(list[0]).toMatchObject({
+      id: 'a', text: 'n=1', curve_id: 'c1', point_index: 0,
+      anchor: { x: 1, y: 2 }, label: { x: 3, y: 4 }, show_leader: true,
+    })
+  })
+
+  it('калибровка: отвергает битые данные и создаёт дефолт по размерам картинки', () => {
+    const axes = defaultPrimaryAxes()
+    const cal = createDefaultCalibration(1000, 500, axes)
+    expect(cal.version).toBe(2)
+    expect(cal.image_width).toBe(1000)
+    expect(cal.plot_px).toEqual({ left: 0, right: 1000, top: 0, bottom: 500 })
+    expect(cal.x.lower_value).toBeCloseTo(0.3)
+    expect(cal.y.lower_value).toBeCloseTo(60)
+    expect(cal.x.next_px).toBe(500)
+    expect(cal.y.next_px).toBe(250)
+    expect(cal.x.refs).toHaveLength(2)
+    expect(cal.y.refs).toHaveLength(2)
+    expect(normalizeCalibration(cal)).not.toBeNull()
+    expect(normalizeCalibration({ ...cal, x: { scale_type: 'log', refs: [{ px: 1, value: -1 }, { px: 2, value: 0 }] } })).toBeNull()
+    expect(normalizeCalibration({})).toBeNull()
+  })
+
+  it('legacy-калибровка v1 конвертируется в v2 без переворота осей', () => {
+    const norm = normalizeCalibration({
+      version: 1, image_width: 100, image_height: 100,
+      x: { scale_type: 'linear', refs: [{ px: 10, value: 20 }, { px: 90, value: 5 }] },
+      y: { scale_type: 'linear', refs: [{ px: 10, value: 400 }, { px: 90, value: 5000 }] },
+    })
+    expect(norm.version).toBe(2)
+    expect(norm.plot_px).toEqual({ left: 10, right: 90, top: 10, bottom: 90 })
+    expect(norm.x.lower_value).toBeCloseTo(5)
+    expect(norm.x.next_value).toBeCloseTo(12.5)
+    expect(norm.x.refs).toEqual([
+      { px: 10, value: 5 },
+      { px: 50, value: 12.5 },
+    ])
+    expect(norm.y.lower_value).toBeCloseTo(400)
+    expect(norm.y.next_value).toBeCloseTo(2700)
+    expect(norm.y.refs).toEqual([
+      { px: 50, value: 2700 },
+      { px: 90, value: 400 },
+    ])
+  })
+
+  it('v2-калибровка сама исправляет порядок lower/next и проверяет линии внутри габаритов', () => {
+    const norm = normalizeCalibration({
+      version: 2, image_width: 100, image_height: 100,
+      plot_px: { left: 10, right: 90, top: 10, bottom: 90 },
+      x: { scale_type: 'linear', lower_value: 6, next_value: 5, next_px: 30 },
+      y: { scale_type: 'linear', lower_value: 400, next_value: 500, next_px: 50 },
+    })
+    expect(norm.x.lower_value).toBe(5)
+    expect(norm.x.next_value).toBe(6)
+    expect(normalizeCalibration({
+      version: 2, image_width: 100, image_height: 100,
+      plot_px: { left: 10, right: 90, top: 10, bottom: 90 },
+      x: { scale_type: 'linear', lower_value: 5, next_value: 6, next_px: 5 },
+      y: { scale_type: 'linear', lower_value: 400, next_value: 500, next_px: 50 },
+    })).toBeNull()
+  })
+})
+
+describe('chartMath — шкалы, zoom, калибровка', () => {
+  it('buildScale поддерживает log и linear и обратима', () => {
+    const log = buildScale('log', [1, 100], [0, 100])
+    expect(log(1)).toBeCloseTo(0)
+    expect(log(10)).toBeCloseTo(50)
+    expect(log(100)).toBeCloseTo(100)
+    expect(log.invert(50)).toBeCloseTo(10)
+    const lin = buildScale('linear', [0, 10], [0, 100])
+    expect(lin(2.5)).toBeCloseTo(25)
+    expect(lin.invert(75)).toBeCloseTo(7.5)
+  })
+
+  it('createViewScales строит видимые домены с независимыми осями и zoom/pan', () => {
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10 },
+        { id: 'y', orientation: 'left', scale_type: 'log', min: 1, max: 100 },
+        { id: 'eta', orientation: 'right', scale_type: 'linear', min: 0, max: 1 },
+      ],
+    })
+    const v0 = createViewScales(axes, 200, 100, { k: 1, x0: 0, y0: 0 })
+    expect(v0.scales.x(5)).toBeCloseTo(100)
+    expect(v0.scales.y(10)).toBeCloseTo(50)
+    expect(v0.scales.eta(0.5)).toBeCloseTo(50)
+
+    const zoomed = zoomAtPoint({ k: 1, x0: 0, y0: 0 }, 200, 100, 100, 50, 2)
+    expect(zoomed.k).toBe(2)
+    const v1 = createViewScales(axes, 200, 100, zoomed)
+    expect(v1.domains.x[0]).toBeCloseTo(2.5)
+    expect(v1.domains.x[1]).toBeCloseTo(7.5)
+    expect(v1.scales.x(5)).toBeCloseTo(100)
+
+    const panned = panView(zoomed, 200, 100, -50, 0)
+    const v2 = createViewScales(axes, 200, 100, panned)
+    expect(v2.domains.x[0]).toBeCloseTo(3.75)
+    expect(v2.domains.x[1]).toBeCloseTo(8.75)
+  })
+
+  it('калибровка: pixelToData/dataToPixel обратимы для log и linear', () => {
+    const logAxis = { scale_type: 'log', refs: [{ px: 0, value: 1 }, { px: 100, value: 100 }] }
+    expect(pixelToData(50, logAxis)).toBeCloseTo(10)
+    expect(dataToPixel(10, logAxis)).toBeCloseTo(50)
+    const linAxis = { scale_type: 'linear', refs: [{ px: 0, value: 10 }, { px: 200, value: 0 }] }
+    expect(pixelToData(100, linAxis)).toBeCloseTo(5)
+    expect(dataToPixel(5, linAxis)).toBeCloseTo(100)
+  })
+
+  it('calibrationAspectRatio сохраняет пропорции подложки при согласованных осях', () => {
+    const xAxis = { scale_type: 'linear', min: 0, max: 10 }
+    const yAxis = { scale_type: 'linear', min: 0, max: 10 }
+    const calibration = {
+      version: 1, image_width: 100, image_height: 200,
+      x: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: 100, value: 10 }] },
+      y: { scale_type: 'linear', refs: [{ px: 0, value: 10 }, { px: 200, value: 0 }] },
+    }
+    expect(calibrationAspectRatio(calibration, xAxis, yAxis)).toBeCloseTo(0.5)
+  })
+
+  it('calibrationImageTransform переводит пиксели подложки в экранные координаты', () => {
+    const calibration = {
+      version: 1, image_width: 200, image_height: 100,
+      x: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: 200, value: 10 }] },
+      y: { scale_type: 'linear', refs: [{ px: 0, value: 10 }, { px: 100, value: 0 }] },
+    }
+    const xScale = buildScale('linear', [0, 10], [0, 200])
+    const yScale = buildScale('linear', [0, 10], [100, 0])
+    const tr = calibrationImageTransform(calibration, xScale, yScale)
+    expect(tr.matrix).toBe('matrix(1 0 0 1 0 0)')
+    expect(tr.width).toBe(200)
+  })
+
+  it('imagePixelToLayerData переводит пиксель подложки в ось слоя (например, КПД)', () => {
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10 },
+        { id: 'y', orientation: 'left', scale_type: 'log', min: 1, max: 100 },
+        { id: 'eta', orientation: 'right', scale_type: 'linear', min: 0, max: 1 },
+      ],
+      layer_axes: { EFFICIENCY: { x_axis: 'x', y_axis: 'eta' } },
+    })
+    const calibration = {
+      version: 1, image_width: 100, image_height: 100,
+      x: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: 100, value: 10 }] },
+      y: { scale_type: 'log', refs: [{ px: 0, value: 100 }, { px: 100, value: 1 }] },
+    }
+    const p = imagePixelToLayerData(50, 50, calibration, axes, 'EFFICIENCY')
+    expect(p.x).toBeCloseTo(5)
+    expect(p.y).toBeCloseTo(0.5)
+    const primaryPoint = imagePixelToLayerData(50, 50, calibration, axes, 'PRESSURE')
+    expect(primaryPoint.x).toBeCloseTo(5)
+    expect(primaryPoint.y).toBeCloseTo(10)
+  })
+
+  it('resolveAnnotationAnchor подставляет точку кривой по индексу', () => {
+    const curves = [{ id: 5, curve_type: 'PRESSURE', points: [{ x: 0.5, y: 200 }, { x: 1, y: 150 }] }]
+    const anchor = resolveAnnotationAnchor(
+      { curve_id: 5, point_index: 1, anchor: { x: 0, y: 0 } }, curves,
+    )
+    expect(anchor.x).toBe(1)
+    expect(anchor.y).toBe(150)
+    expect(anchor.layerType).toBe('PRESSURE')
+  })
+})

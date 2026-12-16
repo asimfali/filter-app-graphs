@@ -1,11 +1,12 @@
+/* eslint-disable react/prop-types */
 import { useState } from 'react'
 import { CURVE_TYPE_LABELS } from '../common/FanChartEditor'
 import Modal from '../common/Modal'
 import Field from './Field'
 
-export default function AddCurveModal({ onAdd, onClose }) {
+export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRESSURE' }) {
   const [form, setForm] = useState({
-    curve_type: 'PRESSURE',
+    curve_type: CURVE_TYPE_LABELS[defaultCurveType] ? defaultCurveType : 'PRESSURE',
     label: '',
     param_value: '',
     param_unit: '',
