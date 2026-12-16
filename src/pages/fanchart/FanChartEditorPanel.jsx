@@ -356,7 +356,7 @@ export default function FanChartEditorPanel({ editor }) {
               />
             )}
 
-            <div style={{ height: editor.chartHeight, minHeight: 400, overflow: 'hidden' }}>
+            <div ref={editor.chartBoxRef} style={{ height: editor.chartHeight, minHeight: 400, overflow: 'hidden' }}>
               <FanChartEditor
                 width={editor.chartWidth}
                 height={editor.chartHeight}

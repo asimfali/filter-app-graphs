@@ -519,6 +519,7 @@ export default function FanChartEditor({
             </g>
           )}
 
+          <g clipPath={`url(#${clipId})`}>
           <g pointerEvents="none">
             <GridRows scale={primaryYScale} width={innerW}
               stroke="#e5e7eb" strokeDasharray="3,3" tickValues={gridYTicks} />
@@ -720,6 +721,8 @@ export default function FanChartEditor({
               pointerEvents="none"
             />
           )}
+
+          </g>
 
           <g pointerEvents="none">
             <ChartAxes

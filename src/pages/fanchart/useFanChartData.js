@@ -67,6 +67,7 @@ export default function useFanChartData() {
   const [networkCurve, setNetworkCurve] = useState(null)
   const [operatingPoint, setOperatingPoint] = useState(null)
   const containerRef = useRef(null)
+  const chartBoxRef = useRef(null)
   const [chartSize, setChartSize] = useState({ width: 800, height: 600 })
   const [pendingNetwork, setPendingNetwork] = useState(null)
   const [showSaveConfirm, setShowSaveConfirm] = useState(false)
@@ -98,16 +99,33 @@ export default function useFanChartData() {
 
   useEffect(() => {
     const update = () => {
-      const sideW = charts.length > 0 ? 272 : 0
+      // Ширина должна совпадать с реальной областью редактора: при
+      // max-w-screen-2xl и открытой панели графиков window.innerWidth даёт
+      // завышенную ширину, SVG обрезается overflow:hidden и поле «уезжает».
+      const el = chartBoxRef.current
+      const measured = el?.clientWidth > 0 ? el.clientWidth : 0
+      const fallbackViewport = Math.min(window.innerWidth || 1024, 1536)
+      const sideW = charts.length > 0 ? 248 : 0
+      // Карточка графика: px-6 (48) у страницы, gap/sidebar (sideW),
+      // border+padding p-2 карточки (18).
+      const fallback = Math.max(320, fallbackViewport - 48 - sideW - 18)
       setChartSize({
-        width: window.innerWidth - sideW - 128,
+        width: Math.max(320, measured > 0 ? measured - 18 : fallback),
         height: window.innerHeight - 340,
       })
     }
     update()
     window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
-  }, [charts.length])
+    let observer = null
+    if (typeof ResizeObserver !== 'undefined' && chartBoxRef.current) {
+      observer = new ResizeObserver(update)
+      observer.observe(chartBoxRef.current)
+    }
+    return () => {
+      window.removeEventListener('resize', update)
+      observer?.disconnect()
+    }
+  }, [charts.length, selectedChart?.id])
 
   const allCurves = networkCurve
     ? [...(chartData || []), networkCurve]
@@ -209,9 +227,9 @@ export default function useFanChartData() {
       xLabel: data.x_label,
       yLabel: data.y_label,
     })
-    // Тип шкалы первичных осей должен совпадать с калибровкой подложки,
-    // иначе изображение нельзя корректно наложить на сетку.
-    if (calibration) {
+    // Тип шкалы первичных осей синхронизируем с калибровкой только когда
+    // в сохранённом графике нет собственной конфигурации осей (legacy).
+    if (calibration && !(Array.isArray(data.axes?.items) && data.axes.items.length > 0)) {
       nextAxes = {
         ...nextAxes,
         items: nextAxes.items.map(axis => {
@@ -645,6 +663,11 @@ export default function useFanChartData() {
     const normalized = normalizeCalibration(calibration)
     setBackgroundCalibration(normalized)
     if (normalized) {
+      // На графике с кривыми калибровка подложки не должна перезаписывать
+      // границы осей: иначе существующие кривые выходят из домена и исчезают.
+      // Подложка привязывается к осям по значениям калибровки.
+      const hasCurves = Array.isArray(chartData) && chartData.length > 0
+      if (hasCurves) return normalized
       const bounds = getCalibrationAxisValues(normalized)
       const nextAxes = {
         ...axes,
@@ -874,8 +897,14 @@ export default function useFanChartData() {
   const scaleRatio = selectedChart?.scale_ratio ?? null
 
   const chartHeight = window.innerHeight - 340
-  const chartWidth = scaleRatio
+  // scale_ratio задаёт желаемую пропорцию, но не может раздувать SVG шире
+  // доступной области редактора (иначе подложка/оси центрируются за пределами
+  // видимой части и всё «съезжает» вправо).
+  const ratioWidth = Number.isFinite(scaleRatio) && scaleRatio > 0
     ? Math.round(chartHeight / scaleRatio)
+    : null
+  const chartWidth = ratioWidth
+    ? Math.max(320, Math.min(chartSize.width, ratioWidth))
     : chartSize.width
 
   return {
@@ -893,6 +922,7 @@ export default function useFanChartData() {
     networkCurve, setNetworkCurve,
     operatingPoint, setOperatingPoint,
     containerRef,
+    chartBoxRef,
     pendingNetwork, setPendingNetwork,
     showSaveConfirm, setShowSaveConfirm,
     showAxisSettings, setShowAxisSettings,

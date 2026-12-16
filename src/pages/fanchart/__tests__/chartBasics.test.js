@@ -163,6 +163,11 @@ describe('chartMath — шкалы, zoom, калибровка', () => {
     expect(v1.domains.x[0]).toBeCloseTo(2.5)
     expect(v1.domains.x[1]).toBeCloseTo(7.5)
     expect(v1.scales.x(5)).toBeCloseTo(100)
+    // Точки вне видимой области не должны прилипать к краям поля при zoom/pan.
+    expect(v1.scales.x(0)).toBeLessThan(0)
+    expect(v1.scales.x(10)).toBeGreaterThan(200)
+    expect(v1.scales.y(100)).toBeLessThan(0)
+    expect(v1.scales.y(1)).toBeGreaterThan(100)
 
     const panned = panView(zoomed, 200, 100, -50, 0)
     const v2 = createViewScales(axes, 200, 100, panned)

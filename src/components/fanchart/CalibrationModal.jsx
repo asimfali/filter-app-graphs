@@ -241,6 +241,29 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     }
   }, [cal, computed])
 
+  const gridWarnings = useMemo(() => {
+    if (!cal || !imagePixels || !(naturalW > 0 && naturalH > 0)) return []
+    const warnings = []
+    const tol = Math.max(2.5, Math.max(naturalW, naturalH) / 300)
+    const sx = findNearestVerticalLine(imagePixels, cal.x.next_px, naturalW, naturalH)
+    if (sx == null || Math.abs(sx - cal.x.next_px) > tol) {
+      warnings.push(
+        sx == null
+          ? 'Средняя линия X не попала на линию сетки — привязка не сработала.'
+          : `Средняя линия X не совпадает с линией сетки (~${Math.round(Math.abs(sx - cal.x.next_px))} px).`,
+      )
+    }
+    const sy = findNearestHorizontalLine(imagePixels, cal.y.next_px, naturalW, naturalH)
+    if (sy == null || Math.abs(sy - cal.y.next_px) > tol) {
+      warnings.push(
+        sy == null
+          ? 'Средняя линия Y не попала на линию сетки — привязка не сработала.'
+          : `Средняя линия Y не совпадает с линией сетки (~${Math.round(Math.abs(sy - cal.y.next_px))} px).`,
+      )
+    }
+    return warnings
+  }, [cal, imagePixels, naturalW, naturalH])
+
   const setCalWithRefs = (updater) => {
     setCal(prev => (prev ? withDerivedRefs(updater(prev)) : prev))
   }
@@ -466,6 +489,17 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
             <ValueChip color="blue" label="верх ≈" value={fmt(computed.yMax)} />
           </div>
         </div>
+
+        {gridWarnings.length > 0 && (
+          <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20
+                          border border-amber-300 dark:border-amber-700 rounded px-3 py-2 space-y-0.5">
+            {gridWarnings.map(w => <div key={w}>{w}</div>)}
+            <div className="text-[11px] text-amber-600 dark:text-amber-400">
+              Масштаб и верхняя граница будут неверными, а подложка не совпадёт с осями графика.
+              Включите привязку и поставьте среднюю линию точно на следующую линию сетки.
+            </div>
+          </div>
+        )}
 
         {zoomToolbar}
         <div
