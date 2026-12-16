@@ -57,8 +57,10 @@ if [ "${CLEAN_INSTALL:-0}" = "1" ]; then
     rm -rf node_modules
     npm cache clean --force
 fi
-# npm ci ставит строго по package-lock.json и не переписывает его
-npm ci --legacy-peer-deps
+# npm ci ставит строго по package-lock.json и не переписывает его.
+# prefer-offline/таймауты — чтобы деплой не зависал на сетевых запросах registry.
+npm ci --legacy-peer-deps --prefer-offline --no-audit --no-fund \
+    --fetch-timeout=60000 --fetch-retries=2
 npm run build
 echo "  ✓ Сборка завершена"
 
