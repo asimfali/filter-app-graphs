@@ -2,6 +2,9 @@
 
 set -e
 
+# Не зависать на недоступном SSH-remote (как было со старым IP local).
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o ConnectTimeout=15}"
+
 if ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
     echo "Ошибка: Вы не находитесь в Git репозитории"
     exit 1

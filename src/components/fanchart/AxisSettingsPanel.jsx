@@ -1,17 +1,44 @@
-import { useState, useEffect } from 'react'
+/* eslint-disable react/prop-types */
+import { useState, useEffect, useMemo } from 'react'
 import { X_UNITS, Y_UNITS } from '../../pages/fanchart/constants'
+import {
+  CURVE_TYPE_ORDER,
+  LAYER_LABELS,
+  normalizeAxes,
+} from '../../pages/fanchart/chartConfig'
+import { getPrimaryAxes, isXAxis, isYAxis } from '../../pages/fanchart/chartMath'
 import Field from './Field'
 
-export default function AxisSettingsPanel({ chart, onApply, onApplyAll }) {
+function axisLabel(axis) {
+  if (!axis) return ''
+  return axis.label || axis.id
+}
+
+export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply, onApplyAll }) {
+  const resolvedAxesProp = useMemo(() => normalizeAxes(
+    axes?.items?.length ? axes : chart?.axes,
+    {
+      xDomain: [chart?.x_min ?? chart?.xDomain?.[0] ?? 0.3, chart?.x_max ?? chart?.xDomain?.[1] ?? 2],
+      yDomain: [chart?.y_min ?? chart?.yDomain?.[0] ?? 60, chart?.y_max ?? chart?.yDomain?.[1] ?? 1000],
+      scaleType: chart?.scale_type ?? chart?.scaleType ?? 'log',
+      xLabel: chart?.x_label,
+      yLabel: chart?.y_label,
+    },
+  ), [axes, chart])
+
+  const primary = useMemo(() => getPrimaryAxes(resolvedAxesProp), [resolvedAxesProp])
+  const [axesConfig, setAxesConfig] = useState(resolvedAxesProp)
+
   const [form, setForm] = useState({
     xMin: String(chart.x_min ?? chart.xDomain?.[0] ?? 0.3),
     xMax: String(chart.x_max ?? chart.xDomain?.[1] ?? 2),
     yMin: String(chart.y_min ?? chart.yDomain?.[0] ?? 60),
     yMax: String(chart.y_max ?? chart.yDomain?.[1] ?? 1000),
-    scaleType: chart.scale_type ?? chart.scaleType ?? 'log',
+    xScaleType: primary.xAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
+    yScaleType: primary.yAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
     scaleRatio: String(chart.scale_ratio ?? ''),
-    xLabel: chart.x_label ?? 'Q, тыс.м³/ч',
-    yLabel: chart.y_label ?? 'Pv, Па',
+    xLabel: chart.x_label ?? primary.xAxis?.label ?? 'Q, тыс.м³/ч',
+    yLabel: chart.y_label ?? primary.yAxis?.label ?? 'Pv, Па',
     xScaleFactor: chart.x_scale_factor ?? 1.0,
     yScaleFactor: chart.y_scale_factor ?? 1.0,
     displayFactorX: chart.display_factor_x ?? 1.0,
@@ -25,75 +52,192 @@ export default function AxisSettingsPanel({ chart, onApply, onApplyAll }) {
       xMax: String(chart.x_max ?? chart.xDomain?.[1] ?? 2),
       yMin: String(chart.y_min ?? chart.yDomain?.[0] ?? 60),
       yMax: String(chart.y_max ?? chart.yDomain?.[1] ?? 1000),
-      scaleType: chart.scale_type ?? chart.scaleType ?? 'log',
+      xScaleType: primary.xAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
+      yScaleType: primary.yAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
       scaleRatio: String(chart.scale_ratio ?? ''),
-      xLabel: chart.x_label ?? 'Q, тыс.м³/ч',
-      yLabel: chart.y_label ?? 'Pv, Па',
+      xLabel: chart.x_label ?? primary.xAxis?.label ?? 'Q, тыс.м³/ч',
+      yLabel: chart.y_label ?? primary.yAxis?.label ?? 'Pv, Па',
       xScaleFactor: chart.x_scale_factor ?? 1.0,
       yScaleFactor: chart.y_scale_factor ?? 1.0,
-      displayFactorX: chart.display_factor_x ?? 1.0,   // ← добавить
-      displayFactorY: chart.display_factor_y ?? 1.0,   // ← добавить
+      displayFactorX: chart.display_factor_x ?? 1.0,
+      displayFactorY: chart.display_factor_y ?? 1.0,
     })
+    setAxesConfig(resolvedAxesProp)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chart.id, chart.x_scale_factor, chart.y_scale_factor,
-  chart.x_label, chart.y_label,
-  chart.display_factor_x, chart.display_factor_y])
+    chart.x_label, chart.y_label,
+    chart.display_factor_x, chart.display_factor_y,
+    chart.scale_type, chart.x_min, chart.x_max, chart.y_min, chart.y_max,
+    axes?.items?.length, resolvedAxesProp])
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
 
-  const handleApply = () => {
+  const updateAxis = (id, patch) => {
+    setAxesConfig(prev => ({
+      ...prev,
+      items: prev.items.map(a => (a.id === id ? { ...a, ...patch } : a)),
+    }))
+  }
+
+  const removeAxis = (id) => {
+    setAxesConfig(prev => {
+      if (id === prev.primary_x || id === prev.primary_y) return prev
+      const remaining = prev.items.filter(a => a.id !== id)
+      if (!remaining.some(isXAxis) || !remaining.some(isYAxis)) return prev
+      const primaryX = id === prev.primary_x
+        ? remaining.find(isXAxis).id
+        : prev.primary_x
+      const primaryY = id === prev.primary_y
+        ? remaining.find(isYAxis).id
+        : prev.primary_y
+      const layer_axes = Object.fromEntries(
+        Object.entries(prev.layer_axes ?? {}).map(([layer, pair]) => [layer, {
+          x_axis: pair.x_axis === id ? primaryX : pair.x_axis,
+          y_axis: pair.y_axis === id ? primaryY : pair.y_axis,
+        }]),
+      )
+      return { ...prev, primary_x: primaryX, primary_y: primaryY, items: remaining, layer_axes }
+    })
+  }
+
+  const addAxis = (kind) => {
+    setAxesConfig(prev => {
+      const existing = prev.items.filter(a => (kind === 'x' ? isXAxis(a) : isYAxis(a)))
+      const idx = existing.length + 1
+      const primaryAxis = kind === 'x'
+        ? prev.items.find(a => a.id === prev.primary_x)
+        : prev.items.find(a => a.id === prev.primary_y)
+      const newAxis = {
+        id: `${kind}_${idx}_${Date.now().toString(36).slice(-4)}`,
+        orientation: kind === 'x' ? 'bottom' : 'left',
+        position: idx,
+        label: kind === 'x' ? 'Доп. ось X' : 'Доп. ось Y',
+        unit: primaryAxis?.unit ?? '',
+        scale_type: primaryAxis?.scale_type ?? 'log',
+        min: kind === 'x' ? primaryAxis?.min ?? 0.3 : primaryAxis?.min ?? 60,
+        max: kind === 'x' ? primaryAxis?.max ?? 2 : primaryAxis?.max ?? 1000,
+        show_ticks: true,
+      }
+      return { ...prev, items: [...prev.items, newAxis] }
+    })
+  }
+
+  const setLayerAxis = (layerType, field, axisId) => {
+    setAxesConfig(prev => ({
+      ...prev,
+      layer_axes: {
+        ...(prev.layer_axes ?? {}),
+        [layerType]: {
+          ...(prev.layer_axes?.[layerType] ?? { x_axis: prev.primary_x, y_axis: prev.primary_y }),
+          [field]: axisId,
+        },
+      },
+    }))
+  }
+
+  const buildNextAxes = ({ xMin, xMax, yMin, yMax, xScaleType, yScaleType }) => {
+    const next = {
+      ...axesConfig,
+      items: axesConfig.items.map(axis => {
+        if (axis.id === axesConfig.primary_x) {
+          return {
+            ...axis,
+            min: xMin, max: xMax, scale_type: xScaleType,
+            label: form.xLabel, unit: axis.unit,
+          }
+        }
+        if (axis.id === axesConfig.primary_y) {
+          return {
+            ...axis,
+            min: yMin, max: yMax, scale_type: yScaleType,
+            label: form.yLabel, unit: axis.unit,
+          }
+        }
+        return axis
+      }),
+    }
+    return normalizeAxes(next, {
+      xDomain: [xMin, xMax], yDomain: [yMin, yMax], scaleType: yScaleType,
+      xLabel: form.xLabel, yLabel: form.yLabel,
+    })
+  }
+
+  const validateAxes = (nextAxes) => nextAxes.items.every(a => (
+    Number.isFinite(a.min) && Number.isFinite(a.max)
+    && a.min < a.max
+    && (a.scale_type !== 'log' || (a.min > 0 && a.max > 0))
+  ))
+
+  const parseForm = () => {
     const xMin = parseFloat(form.xMin)
     const xMax = parseFloat(form.xMax)
     const yMin = parseFloat(form.yMin)
     const yMax = parseFloat(form.yMax)
-    const scaleRatio = form.scaleRatio !== '' ? parseFloat(form.scaleRatio) : null
-    const xSF = parseFloat(form.xScaleFactor)
-    const ySF = parseFloat(form.yScaleFactor)
-    const dFX = parseFloat(form.displayFactorX)
-    const dFY = parseFloat(form.displayFactorY)
+    if ([xMin, xMax, yMin, yMax].some(isNaN) || xMin >= xMax || yMin >= yMax) return null
+    if (form.xScaleType === 'log' && (xMin <= 0 || xMax <= 0)) return null
+    if (form.yScaleType === 'log' && (yMin <= 0 || yMax <= 0)) return null
+    return {
+      xMin, xMax, yMin, yMax,
+      xScaleType: form.xScaleType,
+      yScaleType: form.yScaleType,
+      scaleRatio: form.scaleRatio !== '' ? parseFloat(form.scaleRatio) : null,
+      xSF: parseFloat(form.xScaleFactor),
+      ySF: parseFloat(form.yScaleFactor),
+      dFX: parseFloat(form.displayFactorX),
+      dFY: parseFloat(form.displayFactorY),
+    }
+  }
 
-    if ([xMin, xMax, yMin, yMax].some(isNaN) || xMin >= xMax || yMin >= yMax) return
+  const handleApply = () => {
+    const parsed = parseForm()
+    if (!parsed) return
+    const nextAxes = buildNextAxes(parsed)
+    if (!validateAxes(nextAxes)) return
 
     onApply({
-      x_min: xMin,
-      x_max: xMax,
-      y_min: yMin,
-      y_max: yMax,
-      scale_type: form.scaleType,
-      scale_ratio: scaleRatio,
+      x_min: parsed.xMin,
+      x_max: parsed.xMax,
+      y_min: parsed.yMin,
+      y_max: parsed.yMax,
+      scale_type: parsed.yScaleType,
+      scale_ratio: parsed.scaleRatio,
       x_label: form.xLabel,
       y_label: form.yLabel,
-      x_scale_factor: xSF,
-      y_scale_factor: ySF,
-      display_factor_x: dFX,
-      display_factor_y: dFY,
-      xDomain: [xMin, xMax],  // домены = границы в единицах БД
-      yDomain: [yMin, yMax],
-      scaleType: form.scaleType,
+      x_scale_factor: parsed.xSF,
+      y_scale_factor: parsed.ySF,
+      display_factor_x: parsed.dFX,
+      display_factor_y: parsed.dFY,
+      axes: nextAxes,
+      xDomain: [nextAxes.items.find(a => a.id === nextAxes.primary_x).min, nextAxes.items.find(a => a.id === nextAxes.primary_x).max],
+      yDomain: [nextAxes.items.find(a => a.id === nextAxes.primary_y).min, nextAxes.items.find(a => a.id === nextAxes.primary_y).max],
+      scaleType: parsed.yScaleType,
     })
   }
 
   const handleApplyAll = () => {
-    // та же валидация что в handleApply
-    const xMin = parseFloat(form.xMin)
-    const xMax = parseFloat(form.xMax)
-    const yMin = parseFloat(form.yMin)
-    const yMax = parseFloat(form.yMax)
-    if ([xMin, xMax, yMin, yMax].some(isNaN) || xMin >= xMax || yMin >= yMax) return
+    const parsed = parseForm()
+    if (!parsed) return
+    const nextAxes = buildNextAxes(parsed)
+    if (!validateAxes(nextAxes)) return
 
     onApplyAll?.({
-      x_min: xMin, x_max: xMax, y_min: yMin, y_max: yMax,
-      scale_type: form.scaleType,
-      scale_ratio: form.scaleRatio !== '' ? parseFloat(form.scaleRatio) : null,
+      x_min: parsed.xMin, x_max: parsed.xMax, y_min: parsed.yMin, y_max: parsed.yMax,
+      scale_type: parsed.yScaleType,
+      scale_ratio: parsed.scaleRatio,
       x_label: form.xLabel, y_label: form.yLabel,
-      x_scale_factor: parseFloat(form.xScaleFactor),
-      y_scale_factor: parseFloat(form.yScaleFactor),
-      display_factor_x: parseFloat(form.displayFactorX),
-      display_factor_y: parseFloat(form.displayFactorY),
-      xDomain: [xMin, xMax],
-      yDomain: [yMin, yMax],
-      scaleType: form.scaleType,
+      x_scale_factor: parsed.xSF,
+      y_scale_factor: parsed.ySF,
+      display_factor_x: parsed.dFX,
+      display_factor_y: parsed.dFY,
+      axes: nextAxes,
+      xDomain: [parsed.xMin, parsed.xMax],
+      yDomain: [parsed.yMin, parsed.yMax],
+      scaleType: parsed.yScaleType,
     })
   }
+
+  const xAxes = axesConfig.items.filter(isXAxis)
+  const yAxes = axesConfig.items.filter(isYAxis)
 
   return (
     <div className="p-3 rounded-xl border border-gray-200 dark:border-gray-700
@@ -185,15 +329,30 @@ export default function AxisSettingsPanel({ chart, onApply, onApplyAll }) {
         <Field label="Подпись оси Y" value={form.yLabel} onChange={v => set('yLabel', v)} placeholder="Pv, Па" />
       </div>
 
-      {/* Строка 4: шкала + кнопка */}
-      <div className="flex items-end gap-3">
+      {/* Строка 4: независимые шкалы X/Y + кнопка */}
+      <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-1">
-          <label className="text-xs text-gray-500 dark:text-gray-400">Шкала</label>
+          <label className="text-xs text-gray-500 dark:text-gray-400">Шкала X</label>
           <div className="flex gap-1">
             {[['log', 'Лог'], ['linear', 'Линейная']].map(([val, label]) => (
-              <button key={val} onClick={() => set('scaleType', val)}
+              <button key={val} onClick={() => set('xScaleType', val)}
                 className={`text-xs px-3 py-2 rounded-lg border transition-colors
-                                ${form.scaleType === val
+                                ${form.xScaleType === val
+                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
+                    : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400'
+                  }`}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="space-y-1">
+          <label className="text-xs text-gray-500 dark:text-gray-400">Шкала Y</label>
+          <div className="flex gap-1">
+            {[['log', 'Лог'], ['linear', 'Линейная']].map(([val, label]) => (
+              <button key={val} onClick={() => set('yScaleType', val)}
+                className={`text-xs px-3 py-2 rounded-lg border transition-colors
+                                ${form.yScaleType === val
                     ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
                     : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400'
                   }`}>
@@ -213,6 +372,142 @@ export default function AxisSettingsPanel({ chart, onApply, onApplyAll }) {
                  px-4 py-2 rounded-lg transition-colors self-end">
             Применить ко всем
           </button>
+        )}
+      </div>
+
+      {/* Дополнительные оси */}
+      <div className="pt-2 border-t border-gray-200 dark:border-gray-700 space-y-2">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">
+            Оси графика
+          </div>
+          <div className="flex gap-1">
+            <button onClick={() => addAxis('y')}
+              className="text-xs px-2 py-1 rounded border border-dashed border-gray-300 dark:border-gray-600 text-gray-500 hover:text-blue-600">
+              + Ось Y
+            </button>
+            <button onClick={() => addAxis('x')}
+              className="text-xs px-2 py-1 rounded border border-dashed border-gray-300 dark:border-gray-600 text-gray-500 hover:text-blue-600">
+              + Ось X
+            </button>
+          </div>
+        </div>
+        <div className="space-y-2">
+          {axesConfig.items.map(axis => {
+            const isPrimary = axis.id === axesConfig.primary_x || axis.id === axesConfig.primary_y
+            return (
+              <div key={axis.id} className="flex flex-wrap items-end gap-2 p-2 rounded-lg bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700">
+                <div className="text-xs font-mono text-gray-400 w-20 truncate" title={axis.id}>
+                  {axis.id}{isPrimary ? ' ★' : ''}
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] text-gray-400">Сторона</label>
+                  <select
+                    value={axis.orientation}
+                    onChange={e => updateAxis(axis.id, { orientation: e.target.value })}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5"
+                  >
+                    <option value="bottom">Снизу</option>
+                    <option value="top">Сверху</option>
+                    <option value="left">Слева</option>
+                    <option value="right">Справа</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] text-gray-400">Подпись</label>
+                  <input
+                    value={axis.label}
+                    onChange={e => updateAxis(axis.id, { label: e.target.value })}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-36"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] text-gray-400">Шкала</label>
+                  <select
+                    value={axis.scale_type}
+                    onChange={e => updateAxis(axis.id, { scale_type: e.target.value })}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5"
+                  >
+                    <option value="log">Лог</option>
+                    <option value="linear">Линейная</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] text-gray-400">Мин</label>
+                  <input
+                    value={Number.isFinite(axis.min) ? String(axis.min) : ''}
+                    onChange={e => updateAxis(axis.id, { min: parseFloat(e.target.value) })}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] text-gray-400">Макс</label>
+                  <input
+                    value={Number.isFinite(axis.max) ? String(axis.max) : ''}
+                    onChange={e => updateAxis(axis.id, { max: parseFloat(e.target.value) })}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
+                  />
+                </div>
+                <label className="flex items-center gap-1 text-[10px] text-gray-500 pb-1.5">
+                  <input
+                    type="checkbox"
+                    checked={axis.show_ticks !== false}
+                    onChange={e => updateAxis(axis.id, { show_ticks: e.target.checked })}
+                  />
+                  тики
+                </label>
+                {!isPrimary && (
+                  <button
+                    onClick={() => removeAxis(axis.id)}
+                    className="text-xs text-red-500 hover:text-red-700 pb-1.5 ml-auto"
+                    title="Удалить ось"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+
+        {/* Привязка слоёв к осям */}
+        <div className="pt-1 space-y-1">
+          <div className="text-[10px] text-gray-400 uppercase tracking-wide">Привязка слоёв к осям</div>
+          <div className="flex flex-wrap gap-3">
+            {CURVE_TYPE_ORDER.map(layerType => {
+              const pair = axesConfig.layer_axes?.[layerType] ?? {
+                x_axis: axesConfig.primary_x, y_axis: axesConfig.primary_y,
+              }
+              return (
+                <div key={layerType} className="flex items-center gap-1 text-xs">
+                  <span className="text-gray-500 dark:text-gray-400">
+                    {LAYER_LABELS[layerType] ?? layerType}:
+                  </span>
+                  <select
+                    value={pair.x_axis}
+                    onChange={e => setLayerAxis(layerType, 'x_axis', e.target.value)}
+                    className="text-[11px] rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-700 dark:text-gray-300 px-1 py-1"
+                    title="Ось X слоя"
+                  >
+                    {xAxes.map(a => <option key={a.id} value={a.id}>X: {axisLabel(a)}</option>)}
+                  </select>
+                  <select
+                    value={pair.y_axis}
+                    onChange={e => setLayerAxis(layerType, 'y_axis', e.target.value)}
+                    className="text-[11px] rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-700 dark:text-gray-300 px-1 py-1"
+                    title="Ось Y слоя"
+                  >
+                    {yAxes.map(a => <option key={a.id} value={a.id}>Y: {axisLabel(a)}</option>)}
+                  </select>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+        {layerSettings && (
+          <div className="text-[10px] text-gray-400">
+            Настройки видимости/порядка слоёв сохраняются в панели слоёв.
+          </div>
         )}
       </div>
     </div>

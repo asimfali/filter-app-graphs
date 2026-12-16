@@ -1,5 +1,55 @@
 import { useRef, useEffect, useState } from 'react'
 import { selectionApi } from '../../api/selection'
+import {
+  defaultLayerSettings,
+  defaultPrimaryAxes,
+  createDefaultCalibration,
+  formatCurveLabel,
+  normalizeAnnotations,
+  normalizeAxes,
+  normalizeBackgroundUrl,
+  normalizeCalibration,
+  normalizeLayerSettings,
+} from './chartConfig'
+import { clampToDomain, getCalibrationAxisValues, getLayerAxes, getPrimaryAxes } from './chartMath'
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value))
+}
+
+function isTempId(id) {
+  return typeof id === 'string' && id.startsWith('curve_')
+}
+
+function tempId(prefix = 'curve_') {
+  return `${prefix}${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+}
+
+function loadImageDimensions(url) {
+  return new Promise(resolve => {
+    if (!url || typeof Image === 'undefined') { resolve(null); return }
+    const img = new Image()
+    let done = false
+    const finish = (value) => {
+      if (done) return
+      done = true
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(null), 4000)
+    img.onload = () => {
+      clearTimeout(timer)
+      finish({
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+      })
+    }
+    img.onerror = () => {
+      clearTimeout(timer)
+      finish(null)
+    }
+    img.src = url
+  })
+}
 
 export default function useFanChartData() {
   const [productId, setProductId] = useState('')
@@ -22,6 +72,30 @@ export default function useFanChartData() {
   const [showSaveConfirm, setShowSaveConfirm] = useState(false)
   const [showAxisSettings, setShowAxisSettings] = useState(false)
 
+  // Расширенная конфигурация графика
+  const [axes, setAxesState] = useState(() => defaultPrimaryAxes())
+  const [layerSettings, setLayerSettingsState] = useState(() => defaultLayerSettings())
+  const [annotations, setAnnotationsState] = useState([])
+  const [activeLayer, setActiveLayer] = useState('PRESSURE')
+  const [selectedPoint, setSelectedPoint] = useState(null)
+  const [curveClipboard, setCurveClipboard] = useState(null)
+
+  // Подложка и калибровка
+  const [backgroundImage, setBackgroundImage] = useState(null)
+  const [backgroundCalibration, setBackgroundCalibration] = useState(null)
+  const [pendingBackgroundFile, setPendingBackgroundFile] = useState(null)
+  const [backgroundUploading, setBackgroundUploading] = useState(false)
+  const [showBackground, setShowBackground] = useState(true)
+  const [backgroundOpacity, setBackgroundOpacity] = useState(0.65)
+
+  // Трассировка
+  const [traceMode, setTraceMode] = useState(false)
+  const [traceAnchors, setTraceAnchors] = useState([])
+  const [tracePreview, setTracePreview] = useState(null)
+
+  const [duplicating, setDuplicating] = useState(false)
+  const [history, setHistory] = useState({ past: [], future: [] })
+
   useEffect(() => {
     const update = () => {
       const sideW = charts.length > 0 ? 272 : 0
@@ -39,17 +113,147 @@ export default function useFanChartData() {
     ? [...(chartData || []), networkCurve]
     : (chartData || [])
 
+  const safeClone = (value) => (value == null ? value : cloneJson(value))
+
+  const currentSnapshot = () => ({
+    chartData: safeClone(chartData),
+    axes: safeClone(axes),
+    layerSettings: safeClone(layerSettings),
+    annotations: safeClone(annotations),
+    backgroundCalibration: safeClone(backgroundCalibration),
+  })
+
+  const recordHistory = () => {
+    const snapshot = currentSnapshot()
+    setHistory(prev => ({
+      past: [...prev.past.slice(-49), snapshot],
+      future: [],
+    }))
+  }
+
+  const applySnapshot = (snap) => {
+    if (!snap) return
+    setChartData(snapshotOrNull(snap.chartData))
+    setAxesState(snap.axes)
+    setLayerSettingsState(snap.layerSettings)
+    setAnnotationsState(snap.annotations)
+    setBackgroundCalibration(snap.backgroundCalibration)
+    setSelectedPoint(null)
+    const { xAxis, yAxis } = getPrimaryAxes(snap.axes)
+    if (xAxis && yAxis) {
+      setSelectedChart(prev => prev ? {
+        ...prev,
+        x_min: xAxis.min,
+        x_max: xAxis.max,
+        y_min: yAxis.min,
+        y_max: yAxis.max,
+        xDomain: [xAxis.min, xAxis.max],
+        yDomain: [yAxis.min, yAxis.max],
+        scaleType: yAxis.scale_type,
+        scale_type: yAxis.scale_type,
+        x_label: xAxis.label,
+        y_label: yAxis.label,
+      } : prev)
+    }
+  }
+
+  const snapshotOrNull = (value) => (value == null ? value : safeClone(value))
+
+  const undo = () => {
+    if (!history.past.length) return
+    const prev = history.past[history.past.length - 1]
+    const current = currentSnapshot()
+    setHistory({
+      past: history.past.slice(0, -1),
+      future: [current, ...history.future].slice(0, 50),
+    })
+    applySnapshot(prev)
+  }
+
+  const redo = () => {
+    if (!history.future.length) return
+    const next = history.future[0]
+    const current = currentSnapshot()
+    setHistory({
+      past: [...history.past.slice(-49), current],
+      future: history.future.slice(1),
+    })
+    applySnapshot(next)
+  }
+
+  const resetChartExtras = () => {
+    setAxesState(defaultPrimaryAxes())
+    setLayerSettingsState(defaultLayerSettings())
+    setAnnotationsState([])
+    setSelectedPoint(null)
+    setActiveLayer('PRESSURE')
+    setBackgroundImage(null)
+    setBackgroundCalibration(null)
+    setPendingBackgroundFile(null)
+    setShowBackground(true)
+    setBackgroundOpacity(0.65)
+    setTraceMode(false)
+    setTraceAnchors([])
+    setTracePreview(null)
+    setNetworkCurve(null)
+    setOperatingPoint(null)
+    setPendingNetwork(null)
+  }
+
+  function normalizeLoadedExtras(data, xDomain, yDomain) {
+    const calibration = normalizeCalibration(data.background_calibration)
+    let nextAxes = normalizeAxes(data.axes, {
+      xDomain,
+      yDomain,
+      scaleType: data.scale_type ?? data.scaleType ?? 'log',
+      xLabel: data.x_label,
+      yLabel: data.y_label,
+    })
+    // Тип шкалы первичных осей должен совпадать с калибровкой подложки,
+    // иначе изображение нельзя корректно наложить на сетку.
+    if (calibration) {
+      nextAxes = {
+        ...nextAxes,
+        items: nextAxes.items.map(axis => {
+          if (axis.id === nextAxes.primary_x) return { ...axis, scale_type: calibration.x.scale_type }
+          if (axis.id === nextAxes.primary_y) return { ...axis, scale_type: calibration.y.scale_type }
+          return axis
+        }),
+      }
+    }
+    setAxesState(nextAxes)
+    setLayerSettingsState(normalizeLayerSettings(data.layer_settings))
+    setAnnotationsState(normalizeAnnotations(data.annotations))
+    setBackgroundImage(normalizeBackgroundUrl(data.background_image))
+    setBackgroundCalibration(calibration)
+    setPendingBackgroundFile(null)
+    setSelectedPoint(null)
+    setTraceMode(false)
+    setTraceAnchors([])
+    setTracePreview(null)
+    setNetworkCurve(null)
+    setOperatingPoint(null)
+    setPendingNetwork(null)
+    setActiveLayer(prev => (typeof prev === 'string' ? prev : 'PRESSURE'))
+    return { axes: nextAxes, calibration }
+  }
+
   const handleSearch = async () => {
     setLoading(true)
     const { ok, data } = await selectionApi.fanCharts(productId.trim())
     setCharts(ok ? (Array.isArray(data) ? data : data.results ?? []) : [])
     setSelectedChart(null)
     setChartData(null)
+    setActiveCurveId(null)
+    resetChartExtras()
+    setHistory({ past: [], future: [] })
     setLoading(false)
   }
 
   const handleSelectChart = async (chart) => {
     setActiveCurveId(null)
+    setSelectedPoint(null)
+    setHistory({ past: [], future: [] })
 
     if (chart.curves !== undefined) {
       const xSF = chart.x_scale_factor ?? 1.0
@@ -63,20 +267,23 @@ export default function useFanChartData() {
       const xMax = chart.x_max ?? chart.xDomain?.[1]
       const yMin = chart.y_min ?? chart.yDomain?.[0]
       const yMax = chart.y_max ?? chart.yDomain?.[1]
+      const xDomain = [xMin * ratio.x, xMax * ratio.x]
+      const yDomain = [yMin * ratio.y, yMax * ratio.y]
 
       setSelectedChart({
         ...chart,
-        xDomain: [xMin * ratio.x, xMax * ratio.x],
-        yDomain: [yMin * ratio.y, yMax * ratio.y],
+        xDomain,
+        yDomain,
         scaleType: chart.scale_type ?? chart.scaleType,
       })
       setChartData(chart.curves.map(c => ({
         ...c,
-        points: c.points.map(p => ({
+        points: (c.points || []).map(p => ({
           x: p.x * ratio.x,
           y: p.y * ratio.y,
         })),
       })))
+      normalizeLoadedExtras(chart, xDomain, yDomain)
       setMode('view')
       return
     }
@@ -89,22 +296,25 @@ export default function useFanChartData() {
       const dFX = data.display_factor_x ?? 1.0
       const dFY = data.display_factor_y ?? 1.0
       const ratio = { x: xSF / dFX, y: ySF / dFY }
+      const xDomain = [data.x_min * ratio.x, data.x_max * ratio.x]
+      const yDomain = [data.y_min * ratio.y, data.y_max * ratio.y]
 
       const chartWithDomains = {
         ...data,
-        xDomain: [data.x_min * ratio.x, data.x_max * ratio.x],
-        yDomain: [data.y_min * ratio.y, data.y_max * ratio.y],
+        xDomain,
+        yDomain,
         scaleType: data.scale_type,
       }
 
       setSelectedChart(chartWithDomains)
       setChartData(data.curves.map(c => ({
         ...c,
-        points: c.points.map(p => ({
+        points: (c.points || []).map(p => ({
           x: p.x * ratio.x,
           y: p.y * ratio.y,
         })),
       })))
+      normalizeLoadedExtras(data, xDomain, yDomain)
     }
     setLoading(false)
   }
@@ -143,6 +353,337 @@ export default function useFanChartData() {
     setPendingNetwork(null)
   }, [chartData, pendingNetwork, selectedChart])
 
+  // ── Конфигурация: оси, слои, выноски ──────────────────────────────────
+
+  const handleAxesChange = (nextAxes) => {
+    recordHistory()
+    const normalized = normalizeAxes(nextAxes, {
+      xDomain: selectedChart?.xDomain,
+      yDomain: selectedChart?.yDomain,
+      scaleType: selectedChart?.scaleType ?? selectedChart?.scale_type ?? 'log',
+      xLabel: selectedChart?.x_label,
+      yLabel: selectedChart?.y_label,
+    })
+    setAxesState(normalized)
+    const { xAxis, yAxis } = getPrimaryAxes(normalized)
+    if (xAxis && yAxis) {
+      setSelectedChart(prev => prev ? {
+        ...prev,
+        x_min: xAxis.min,
+        x_max: xAxis.max,
+        y_min: yAxis.min,
+        y_max: yAxis.max,
+        xDomain: [xAxis.min, xAxis.max],
+        yDomain: [yAxis.min, yAxis.max],
+        scaleType: yAxis.scale_type,
+        scale_type: yAxis.scale_type,
+        x_label: xAxis.label,
+        y_label: yAxis.label,
+      } : prev)
+    }
+  }
+
+  const setAxes = handleAxesChange
+
+  const setLayerSettings = (next) => {
+    recordHistory()
+    setLayerSettingsState(prev => normalizeLayerSettings(
+      typeof next === 'function' ? next(prev) : next,
+    ))
+  }
+
+  const setAnnotations = (next) => {
+    setAnnotationsState(prev => normalizeAnnotations(
+      typeof next === 'function' ? next(prev) : next,
+    ))
+  }
+
+  const updateAnnotation = (id, patch, opts = {}) => {
+    if (opts.record !== false) recordHistory()
+    setAnnotationsState(prev => prev.map(a => (a.id === id ? { ...a, ...patch } : a)))
+  }
+
+  const deleteAnnotation = (id) => {
+    recordHistory()
+    setAnnotationsState(prev => prev.filter(a => a.id !== id))
+  }
+
+  const addAnnotation = (preset = {}) => {
+    recordHistory()
+    const curve = preset.curve_id != null
+      ? (chartData || []).find(c => String(c.id) === String(preset.curve_id))
+      : (chartData || []).find(c => String(c.id) === String(activeCurveId))
+       ?? (chartData || []).find(c => c.curve_type === activeLayer)
+    let pointIndex = preset.point_index ?? null
+    if (curve && pointIndex == null && selectedPoint && String(selectedPoint.curveId) === String(curve.id)) {
+      pointIndex = selectedPoint.pointIndex
+    }
+    if (curve && pointIndex == null && curve.points?.length) {
+      pointIndex = curve.points.length - 1
+    }
+    const point = curve && pointIndex != null ? curve.points?.[pointIndex] : null
+    const { xAxis, yAxis } = getPrimaryAxes(axes)
+    const anchor = {
+      x: preset.anchor?.x ?? point?.x ?? ((xAxis?.min ?? 0.3) + (xAxis?.max ?? 2)) / 2,
+      y: preset.anchor?.y ?? point?.y ?? ((yAxis?.min ?? 60) + (yAxis?.max ?? 1000)) / 2,
+    }
+    const spread = (annotations.length % 5) * 0.03
+    const label = {
+      x: preset.label?.x ?? anchor.x + ((xAxis?.max ?? 2) - (xAxis?.min ?? 0.3)) * (0.08 + spread) * (xAxis?.scale_type === 'log' ? 0.3 : 1),
+      y: preset.label?.y ?? anchor.y * (yAxis?.scale_type === 'log' ? 1.15 : 1.05),
+    }
+    const annotation = {
+      id: preset.id ?? tempId('ann_'),
+      text: preset.text ?? formatCurveLabel(curve),
+      curve_id: preset.curve_id ?? curve?.id ?? null,
+      point_index: preset.point_index !== undefined ? preset.point_index : (curve ? pointIndex : null),
+      anchor,
+      label,
+      color: preset.color ?? curve?.color ?? layerSettings.layers?.[curve?.curve_type ?? activeLayer]?.color ?? '#111827',
+      font_size: preset.font_size ?? 11,
+      show_leader: preset.show_leader !== false,
+      layer_type: preset.layer_type ?? curve?.curve_type ?? activeLayer,
+    }
+    setAnnotationsState(prev => [...prev, annotation])
+    return annotation
+  }
+
+  // ── Кривые: точка, копирование ────────────────────────────────────────
+
+  const handleCurvesChange = (curves) => {
+    setChartData(curves)
+  }
+
+  const handleAddPoint = (curveId, point) => {
+    recordHistory()
+    const curve = (chartData || []).find(c => String(c.id) === String(curveId))
+    setChartData(prev => (prev || []).map(c => (
+      String(c.id) === String(curveId)
+        ? { ...c, points: [...(c.points || []), point] }
+        : c
+    )))
+    if (curve) {
+      setSelectedPoint({
+        curveId,
+        pointIndex: (curve.points?.length ?? 0),
+      })
+      setActiveCurveId(String(curveId))
+    }
+  }
+
+  const handleApplyTracePoints = (points, { replace = false } = {}) => {
+    if (!activeCurveId || !points?.length) return
+    const activeCurve = (chartData || []).find(c => String(c.id) === String(activeCurveId))
+    if (activeCurve && layerSettings.layers?.[activeCurve.curve_type]?.locked) return
+    recordHistory()
+    setChartData(prev => (prev || []).map(c => (
+      String(c.id) === String(activeCurveId)
+        ? { ...c, points: replace ? [...points] : [...(c.points || []), ...points] }
+        : c
+    )))
+    setSelectedPoint(null)
+  }
+
+  const handleSelectCurve = (curveId) => {
+    setActiveCurveId(String(curveId))
+    const curve = (chartData || []).find(c => String(c.id) === String(curveId))
+    if (curve?.curve_type) setActiveLayer(curve.curve_type)
+    setSelectedPoint(null)
+  }
+
+  const handleUpdatePoint = (curveId, pointIndex, patch) => {
+    recordHistory()
+    setChartData(prev => (prev || []).map(c => {
+      if (String(c.id) !== String(curveId)) return c
+      const { xAxis, yAxis } = getLayerAxes(axes, c.curve_type)
+      return {
+        ...c,
+        points: (c.points || []).map((p, i) => {
+          if (i !== pointIndex) return p
+          let x = patch.x !== undefined ? Number(patch.x) : p.x
+          let y = patch.y !== undefined ? Number(patch.y) : p.y
+          if (!Number.isFinite(x)) x = p.x
+          if (!Number.isFinite(y)) y = p.y
+          if (xAxis) {
+            x = clampToDomain(x, xAxis)
+            if (xAxis.scale_type === 'log' && x <= 0) x = p.x > 0 ? p.x : xAxis.min
+          }
+          if (yAxis) {
+            y = clampToDomain(y, yAxis)
+            if (yAxis.scale_type === 'log' && y <= 0) y = p.y > 0 ? p.y : yAxis.min
+          }
+          return { ...p, x: +x.toFixed(6), y: +y.toFixed(6) }
+        }),
+      }
+    }))
+  }
+
+  const handleDeletePoint = (curveId, pointIndex) => {
+    recordHistory()
+    setChartData(prev => (prev || []).map(c => {
+      if (String(c.id) !== String(curveId)) return c
+      return { ...c, points: (c.points || []).filter((_, i) => i !== pointIndex) }
+    }))
+    setAnnotationsState(prev => prev.map(a => {
+      if (String(a.curve_id) !== String(curveId) || a.point_index == null) return a
+      if (a.point_index === pointIndex) return { ...a, point_index: null }
+      if (a.point_index > pointIndex) return { ...a, point_index: a.point_index - 1 }
+      return a
+    }))
+    setSelectedPoint(null)
+  }
+
+  const handleSelectPoint = (curveId, pointIndex) => {
+    setSelectedPoint({ curveId, pointIndex })
+    setActiveCurveId(String(curveId))
+    const curve = (chartData || []).find(c => String(c.id) === String(curveId))
+    if (curve?.curve_type) setActiveLayer(curve.curve_type)
+  }
+
+  const handleCurveUpdate = (curveId, patch) => {
+    recordHistory()
+    setChartData(prev => (prev || []).map(c => (
+      String(c.id) === String(curveId) ? { ...c, ...patch } : c
+    )))
+  }
+
+  const handleDeleteCurve = (curveId) => {
+    recordHistory()
+    setChartData(prev => (prev || []).filter(c => String(c.id) !== String(curveId)))
+    setAnnotationsState(prev => prev.filter(a => String(a.curve_id) !== String(curveId)))
+    if (String(activeCurveId) === String(curveId)) setActiveCurveId(null)
+    if (selectedPoint && String(selectedPoint.curveId) === String(curveId)) setSelectedPoint(null)
+  }
+
+  const handleCopyCurve = (curveId) => {
+    const curve = (chartData || []).find(c => String(c.id) === String(curveId))
+    if (!curve) return false
+    const attached = annotations
+      .filter(a => String(a.curve_id) === String(curve.id))
+      .map(a => cloneJson(a))
+    setCurveClipboard({ curve: cloneJson(curve), annotations: attached })
+    return true
+  }
+
+  const pasteCurveFromClipboard = () => {
+    if (!curveClipboard?.curve) return null
+    recordHistory()
+    const newCurveId = tempId('curve_')
+    const pastedCurve = { ...cloneJson(curveClipboard.curve), id: newCurveId }
+    const pastedAnnotations = (curveClipboard.annotations || []).map((a) => ({
+      ...cloneJson(a),
+      id: tempId('ann_'),
+      curve_id: newCurveId,
+      curve_id_original: undefined,
+    }))
+    setChartData(prev => [...(prev || []), pastedCurve])
+    if (pastedAnnotations.length) setAnnotationsState(prev => [...prev, ...pastedAnnotations])
+    setActiveCurveId(newCurveId)
+    if (pastedCurve.curve_type) setActiveLayer(pastedCurve.curve_type)
+    return pastedCurve
+  }
+
+  const handleDuplicateCurve = (curveId) => {
+    const curve = (chartData || []).find(c => String(c.id) === String(curveId))
+    if (!curve) return null
+    recordHistory()
+    const newCurveId = tempId('curve_')
+    const copy = { ...cloneJson(curve), id: newCurveId }
+    const attached = annotations
+      .filter(a => String(a.curve_id) === String(curve.id))
+      .map(a => ({ ...cloneJson(a), id: tempId('ann_'), curve_id: newCurveId }))
+    setChartData(prev => [...(prev || []), copy])
+    if (attached.length) setAnnotationsState(prev => [...prev, ...attached])
+    setActiveCurveId(newCurveId)
+    return copy
+  }
+
+  // ── Подложка и калибровка ─────────────────────────────────────────────
+
+  const handleBackgroundUpload = async (file) => {
+    if (!file) return { ok: false }
+    setBackgroundUploading(true)
+    const isTemp = !selectedChart?.id || String(selectedChart.id).startsWith('new_')
+
+    if (isTemp) {
+      if (backgroundImage?.startsWith('blob:')) URL.revokeObjectURL(backgroundImage)
+      const url = URL.createObjectURL(file)
+      setBackgroundImage(url)
+      setPendingBackgroundFile(file)
+      const dims = await loadImageDimensions(url)
+      setBackgroundCalibration(dims ? createDefaultCalibration(dims.width, dims.height, axes) : null)
+      setBackgroundUploading(false)
+      return { ok: true, pending: true, url }
+    }
+
+    const { ok, data } = await selectionApi.fanChartUploadBackground(selectedChart.id, file)
+    if (ok) {
+      const url = normalizeBackgroundUrl(data?.data?.background_image ?? data?.background_image ?? null)
+      setBackgroundImage(url)
+      setPendingBackgroundFile(null)
+      const dims = await loadImageDimensions(url)
+      setBackgroundCalibration(dims ? createDefaultCalibration(dims.width, dims.height, axes) : null)
+    }
+    setBackgroundUploading(false)
+    return { ok, data }
+  }
+
+  const handleBackgroundDelete = async () => {
+    const isTemp = !selectedChart?.id || String(selectedChart.id).startsWith('new_')
+    if (!isTemp) {
+      await selectionApi.fanChartDeleteBackground(selectedChart.id)
+    }
+    if (backgroundImage?.startsWith('blob:')) URL.revokeObjectURL(backgroundImage)
+    setBackgroundImage(null)
+    setBackgroundCalibration(null)
+    setPendingBackgroundFile(null)
+    return { ok: true }
+  }
+
+  const applyCalibration = (calibration) => {
+    recordHistory()
+    const normalized = normalizeCalibration(calibration)
+    setBackgroundCalibration(normalized)
+    if (normalized) {
+      const bounds = getCalibrationAxisValues(normalized)
+      const nextAxes = {
+        ...axes,
+        items: axes.items.map(axis => {
+          if (axis.id === axes.primary_x) {
+            return {
+              ...axis,
+              scale_type: normalized.x.scale_type,
+              ...(bounds ? { min: bounds.xMin, max: bounds.xMax } : {}),
+            }
+          }
+          if (axis.id === axes.primary_y) {
+            return {
+              ...axis,
+              scale_type: normalized.y.scale_type,
+              ...(bounds ? { min: bounds.yMin, max: bounds.yMax } : {}),
+            }
+          }
+          return axis
+        }),
+      }
+      setAxesState(nextAxes)
+      setSelectedChart(prev => prev ? {
+        ...prev,
+        ...(bounds ? {
+          x_min: bounds.xMin, x_max: bounds.xMax,
+          y_min: bounds.yMin, y_max: bounds.yMax,
+          xDomain: [bounds.xMin, bounds.xMax],
+          yDomain: [bounds.yMin, bounds.yMax],
+        } : {}),
+        scaleType: normalized.y.scale_type,
+        scale_type: normalized.y.scale_type,
+      } : prev)
+    }
+    return normalized
+  }
+
+  // ── Сохранение ────────────────────────────────────────────────────────
+
   const handleSave = async () => {
     if (!selectedChart?.id || String(selectedChart.id).startsWith('new_')) {
       // Новый график — создаём через API
@@ -164,6 +705,16 @@ export default function useFanChartData() {
         setCharts(prev => prev.map(c =>
           c.id === selectedChart.id ? { ...c, id: realId } : c
         ))
+        if (pendingBackgroundFile) {
+          const upload = await selectionApi.fanChartUploadBackground(realId, pendingBackgroundFile)
+          if (upload.ok) {
+            const url = normalizeBackgroundUrl(
+              upload.data?.data?.background_image ?? upload.data?.background_image ?? null,
+            )
+            if (url) setBackgroundImage(url)
+            setPendingBackgroundFile(null)
+          }
+        }
         await doSaveCurves(realId, realChart)
       }
       return
@@ -177,35 +728,101 @@ export default function useFanChartData() {
     const ySF = chart.y_scale_factor ?? 1.0
     const dFX = chart.display_factor_x ?? 1.0
     const dFY = chart.display_factor_y ?? 1.0
+    const { xAxis, yAxis } = getPrimaryAxes(axes)
+    const xMin = chart.x_min ?? xAxis?.min ?? chart.xDomain?.[0] ?? 0.3
+    const xMax = chart.x_max ?? xAxis?.max ?? chart.xDomain?.[1] ?? 2.0
+    const yMin = chart.y_min ?? yAxis?.min ?? chart.yDomain?.[0] ?? 60
+    const yMax = chart.y_max ?? yAxis?.max ?? chart.yDomain?.[1] ?? 1000
+    const scaleType = chart.scaleType ?? chart.scale_type ?? yAxis?.scale_type ?? 'log'
+    const xLabel = chart.x_label ?? xAxis?.label ?? 'Q, тыс.м³/ч'
+    const yLabel = chart.y_label ?? yAxis?.label ?? 'Pv, Па'
 
-    const { ok, data } = await selectionApi.fanChartSave(chartId, {
+    const tempCurveIds = new Set(
+      (chartData || []).filter(c => isTempId(c.id)).map(c => String(c.id)),
+    )
+    const annotationRefsTempCurve = (a) => (
+      a.curve_id != null && tempCurveIds.has(String(a.curve_id))
+    )
+    const safeAnnotations = annotations.filter(a => !annotationRefsTempCurve(a))
+    const deferredAnnotations = safeAnnotations.length !== annotations.length
+
+    const payload = {
       // chart.x_min и т.п. отсутствуют сразу после создания нового графика (там только
       // xDomain/yDomain из CreateChartModal) — падать в них, а не в дефолты, иначе только
       // что сохранённые границы графика молча перезатираются обратно на 0.3/2/60/1000
-      x_min: chart.x_min ?? chart.xDomain?.[0] ?? 0.3,
-      x_max: chart.x_max ?? chart.xDomain?.[1] ?? 2.0,
-      y_min: chart.y_min ?? chart.yDomain?.[0] ?? 60,
-      y_max: chart.y_max ?? chart.yDomain?.[1] ?? 1000,
-      scale_type: chart.scaleType ?? chart.scale_type ?? 'log',
-      x_label: chart.x_label ?? 'Q, тыс.м³/ч',
-      y_label: chart.y_label ?? 'Pv, Па',
+      x_min: xMin,
+      x_max: xMax,
+      y_min: yMin,
+      y_max: yMax,
+      scale_type: scaleType,
+      x_label: xLabel,
+      y_label: yLabel,
       x_scale_factor: xSF,
       y_scale_factor: ySF,
-      display_factor_x: dFX,              // ← добавить
-      display_factor_y: dFY,              // ← добавить
-      curves: chartData.map(c => ({
-        id: String(c.id).startsWith('curve_') ? null : c.id,
+      display_factor_x: dFX,
+      display_factor_y: dFY,
+      axes,
+      layer_settings: layerSettings,
+      background_calibration: backgroundCalibration ?? {},
+      annotations: safeAnnotations,
+      curves: (chartData || []).map(c => ({
+        id: isTempId(c.id) ? null : c.id,
+        client_id: isTempId(c.id) ? c.id : undefined,
         curve_type: c.curve_type,
         label: c.label,
         param_value: c.param_value ?? null,
         param_unit: c.param_unit ?? '',
         color: c.color ?? '',
         interpolation: c.interpolation ?? 'spline',
-        points: c.points.map(p => ({ x: p.x, y: p.y })),
+        points: (c.points || []).map(p => ({ x: p.x, y: p.y })),
       })),
-    })
+    }
+
+    const { ok, data } = await selectionApi.fanChartSave(chartId, payload)
+    const savedOk = ok && data?.success !== false
+    if (savedOk) {
+      const resultData = data?.data ?? data
+      const mapping = Array.isArray(resultData?.curves) ? resultData.curves : []
+      let nextChartData = chartData || []
+      let nextAnnotations = annotations
+      if (mapping.length) {
+        const idMap = new Map()
+        for (const item of mapping) {
+          if (item?.client_id != null && item?.id != null) {
+            idMap.set(String(item.client_id), item.id)
+          }
+        }
+        if (idMap.size) {
+          nextChartData = nextChartData.map(c => (
+            idMap.has(String(c.id)) ? { ...c, id: idMap.get(String(c.id)) } : c
+          ))
+          nextAnnotations = nextAnnotations.map(a => (
+            a.curve_id != null && idMap.has(String(a.curve_id))
+              ? { ...a, curve_id: idMap.get(String(a.curve_id)) }
+              : a
+          ))
+          setChartData(nextChartData)
+          setAnnotationsState(nextAnnotations)
+          if (activeCurveId != null && idMap.has(String(activeCurveId))) {
+            setActiveCurveId(idMap.get(String(activeCurveId)))
+          }
+          if (selectedPoint && idMap.has(String(selectedPoint.curveId))) {
+            setSelectedPoint({ ...selectedPoint, curveId: idMap.get(String(selectedPoint.curveId)) })
+          }
+        }
+      }
+      if (deferredAnnotations) {
+        // Второй проход: выноски, привязанные к только что созданным кривым
+        const second = await selectionApi.fanChartSave(chartId, { annotations: nextAnnotations })
+        const secondOk = second.ok && second.data?.success !== false
+        setSaving(false)
+        setSaveStatus(secondOk ? 'ok' : 'error')
+        setTimeout(() => setSaveStatus(null), 3000)
+        return
+      }
+    }
     setSaving(false)
-    setSaveStatus(ok && data.success ? 'ok' : 'error')
+    setSaveStatus(savedOk ? 'ok' : 'error')
     setTimeout(() => setSaveStatus(null), 3000)
   }
 
@@ -215,22 +832,30 @@ export default function useFanChartData() {
     handleSelectChart(chart)
   }
 
-  const handleCurvesChange = (curves) => {
-    setChartData(curves)
-  }
-
-  const handleAddPoint = (curveId, point) => {
-    setChartData(prev => prev.map(c =>
-      // eslint-disable-next-line eqeqeq
-      c.id == curveId
-        ? { ...c, points: [...c.points, point] }
-        : c
-    ))
-  }
   const handleCurveAdded = (curve) => {
     setChartData(prev => [...(prev || []), curve])
     setActiveCurveId(curve.id)
+    if (curve.curve_type) setActiveLayer(curve.curve_type)
     setEditTool('add')
+  }
+
+  const handleDuplicateChart = async (overrides = {}) => {
+    if (!selectedChart?.id || String(selectedChart.id).startsWith('new_')) {
+      return { ok: false, data: null }
+    }
+    setDuplicating(true)
+    const { ok, data } = await selectionApi.fanChartDuplicate(selectedChart.id, overrides)
+    setDuplicating(false)
+    if (!ok || data?.success === false) return { ok: false, data }
+    let chart = data?.data ?? data
+    if (!chart?.curves) {
+      const detail = await selectionApi.fanChartDetail(chart.id)
+      if (detail.ok) chart = detail.data
+    }
+    const withId = { ...chart, id: chart.id }
+    setCharts(prev => [...prev, withId])
+    await handleSelectChart(withId)
+    return { ok: true, chart: withId }
   }
 
   const xScaleFactor = selectedChart?.x_scale_factor ?? 1.0
@@ -282,5 +907,35 @@ export default function useFanChartData() {
     xScaleFactor, yScaleFactor,
     xDomain, yDomain, scaleType, scaleRatio,
     chartWidth, chartHeight,
+
+    // Расширенное состояние
+    axes, setAxes,
+    layerSettings, setLayerSettings,
+    annotations, setAnnotations,
+    activeLayer, setActiveLayer,
+    selectedPoint, setSelectedPoint,
+    handleAxesChange,
+    updateAnnotation, deleteAnnotation, addAnnotation,
+    handleUpdatePoint, handleDeletePoint, handleSelectPoint,
+    handleCurveUpdate, handleDeleteCurve, handleSelectCurve,
+    handleInsertPoint: handleAddPoint,
+    handleApplyTracePoints,
+    handleCopyCurve, pasteCurveFromClipboard, handleDuplicateCurve,
+    curveClipboard,
+
+    backgroundImage, backgroundCalibration, showBackground, setShowBackground,
+    backgroundOpacity, setBackgroundOpacity, backgroundUploading,
+    pendingBackgroundFile, handleBackgroundUpload, handleBackgroundDelete,
+    applyCalibration,
+
+    traceMode, setTraceMode,
+    traceAnchors, setTraceAnchors,
+    tracePreview, setTracePreview,
+
+    duplicating, handleDuplicateChart,
+    recordHistory,
+    undo, redo,
+    canUndo: history.past.length > 0,
+    canRedo: history.future.length > 0,
   }
 }

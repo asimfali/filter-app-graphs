@@ -1,0 +1,191 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { renderHook, act } from '@testing-library/react'
+import useFanChartData from '../useFanChartData'
+import { selectionApi } from '../../../api/selection'
+
+vi.mock('../../../api/selection', () => ({
+  selectionApi: {
+    fanCharts: vi.fn(),
+    fanChartDetail: vi.fn(),
+    fanChartCreate: vi.fn(),
+    fanChartSave: vi.fn(),
+    fanChartOperatingPoint: vi.fn(),
+    fanChartCombined: vi.fn(),
+    fanChartSelect: vi.fn(),
+    fanChartDuplicate: vi.fn(),
+    fanChartUploadBackground: vi.fn(),
+    fanChartDeleteBackground: vi.fn(),
+  },
+}))
+
+const ok = (data) => ({ ok: true, data })
+
+const chart1 = {
+  id: 1, product_external_id: 'P1', d_ratio: 1, temperature: 20,
+  x_min: 0.3, x_max: 2, y_min: 60, y_max: 1000, scale_type: 'log',
+  x_scale_factor: 1, y_scale_factor: 1, display_factor_x: 1, display_factor_y: 1,
+  curves: [{
+    id: 10, curve_type: 'PRESSURE', label: 'n=100', interpolation: 'spline',
+    points: [{ x: 0.5, y: 200 }, { x: 1, y: 150 }],
+  }],
+  annotations: [{
+    id: 'a1', text: 'n=100', curve_id: 10, point_index: 0,
+    anchor: { x: 0.5, y: 200 }, label: { x: 0.6, y: 220 },
+  }],
+}
+
+const chart2 = {
+  ...chart1, id: 2, curves: [], annotations: [],
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+})
+
+describe('useFanChartData — кривые и выноски', () => {
+  it('копирует кривую с выноской между графиками и вставляет с новым id', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    expect(result.current.chartData).toHaveLength(1)
+    expect(result.current.annotations).toHaveLength(1)
+
+    act(() => { result.current.handleCopyCurve(10) })
+    await act(async () => { await result.current.handleSelectChart(chart2) })
+    act(() => { result.current.pasteCurveFromClipboard() })
+
+    expect(result.current.chartData).toHaveLength(1)
+    const pasted = result.current.chartData[0]
+    expect(String(pasted.id)).toMatch(/^curve_/)
+    expect(pasted.points).toEqual(chart1.curves[0].points)
+    expect(result.current.annotations).toHaveLength(1)
+    expect(String(result.current.annotations[0].curve_id)).toBe(String(pasted.id))
+    expect(result.current.annotations[0].text).toBe('n=100')
+  })
+
+  it('добавляет/меняет/удаляет точку и добавляет выноску к выбранной точке', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.handleSelectPoint(10, 1) })
+    act(() => { result.current.handleAddPoint(10, { x: 1.5, y: 120 }) })
+    expect(result.current.chartData[0].points).toHaveLength(3)
+    expect(result.current.selectedPoint).toEqual({ curveId: 10, pointIndex: 2 })
+
+    act(() => { result.current.handleUpdatePoint(10, 2, { x: 1.2, y: 130 }) })
+    expect(result.current.chartData[0].points[2]).toMatchObject({ x: 1.2, y: 130 })
+
+    act(() => { result.current.handleSelectPoint(10, 1) })
+    act(() => { result.current.addAnnotation() })
+    expect(result.current.annotations).toHaveLength(2)
+    expect(result.current.annotations[1].point_index).toBe(1)
+
+    act(() => { result.current.handleDeletePoint(10, 1) })
+    expect(result.current.chartData[0].points).toHaveLength(2)
+    // выноска удалённой точки остаётся свободной, а не с битым индексом
+    expect(result.current.annotations.find(a => a.point_index === 1)).toBeUndefined()
+
+    act(() => { result.current.deleteAnnotation(result.current.annotations[0].id) })
+    expect(result.current.annotations).toHaveLength(1)
+  })
+
+  it('undo/redo откатывает и повторяет изменение точек', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.handleAddPoint(10, { x: 1.5, y: 120 }) })
+    expect(result.current.chartData[0].points).toHaveLength(3)
+    expect(result.current.canUndo).toBe(true)
+    act(() => { result.current.undo() })
+    expect(result.current.chartData[0].points).toHaveLength(2)
+    expect(result.current.canRedo).toBe(true)
+    act(() => { result.current.redo() })
+    expect(result.current.chartData[0].points).toHaveLength(3)
+  })
+
+  it('сохраняет новые поля и после маппинга client_id досохраняет выноски к новым кривым', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart({ ...chart2, id: 2 }) })
+    act(() => { result.current.handleCopyCurve(10) })
+
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.handleCopyCurve(10) })
+    await act(async () => { await result.current.handleSelectChart(chart2) })
+    act(() => { result.current.pasteCurveFromClipboard() })
+    const tempId = result.current.chartData[0].id
+
+    selectionApi.fanChartSave
+      .mockResolvedValueOnce(ok({ success: true, data: { curves: [{ client_id: tempId, id: 555 }] } }))
+      .mockResolvedValueOnce(ok({ success: true }))
+
+    await act(async () => { await result.current.handleSave() })
+
+    expect(selectionApi.fanChartSave).toHaveBeenCalledTimes(2)
+    const firstPayload = selectionApi.fanChartSave.mock.calls[0][1]
+    expect(firstPayload.axes.items.length).toBeGreaterThanOrEqual(2)
+    expect(firstPayload.layer_settings.layers.PRESSURE).toBeTruthy()
+    expect(firstPayload.background_calibration).toEqual({})
+    expect(firstPayload.curves[0].id).toBeNull()
+    expect(firstPayload.curves[0].client_id).toBe(tempId)
+    // выноска к новой кривой не уходит в первом запросе
+    expect(firstPayload.annotations).toEqual([])
+
+    const secondPayload = selectionApi.fanChartSave.mock.calls[1][1]
+    expect(secondPayload.annotations).toHaveLength(1)
+    expect(secondPayload.annotations[0].curve_id).toBe(555)
+    expect(result.current.chartData[0].id).toBe(555)
+  })
+
+  it('применение трёхлинейной калибровки вычисляет границы осей по нижней границе и шагу', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => {
+      result.current.applyCalibration({
+        version: 2, image_width: 100, image_height: 100,
+        plot_px: { left: 10, right: 90, top: 10, bottom: 90 },
+        x: { scale_type: 'linear', lower_value: 5, next_value: 6, next_px: 30 },
+        y: { scale_type: 'linear', lower_value: 400, next_value: 500, next_px: 50 },
+      })
+    })
+    const xAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_x)
+    const yAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_y)
+    expect(xAxis.min).toBeCloseTo(5)
+    expect(xAxis.max).toBeCloseTo(9)
+    expect(yAxis.min).toBeCloseTo(400)
+    expect(yAxis.max).toBeCloseTo(600)
+    expect(xAxis.scale_type).toBe('linear')
+    expect(yAxis.scale_type).toBe('linear')
+  })
+
+  it('загружает сохранённые оси/слои/подложку и позволяет дублировать график', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    const extended = {
+      ...chart1,
+      background_image: '/media/bg.png',
+      background_calibration: {
+        version: 1, image_width: 100, image_height: 100,
+        x: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: 100, value: 10 }] },
+        y: { scale_type: 'log', refs: [{ px: 0, value: 100 }, { px: 100, value: 1 }] },
+      },
+      axes: {
+        primary_x: 'x', primary_y: 'y',
+        items: [
+          { id: 'x', orientation: 'bottom', label: 'Q', scale_type: 'linear', min: 0, max: 10 },
+          { id: 'y', orientation: 'left', label: 'Pv', scale_type: 'log', min: 1, max: 100 },
+        ],
+        layer_axes: {},
+      },
+      layer_settings: { layers: { PRESSURE: { visible: false } } },
+    }
+    await act(async () => { await result.current.handleSelectChart(extended) })
+    expect(result.current.backgroundImage).toBe('/media/bg.png')
+    expect(result.current.axes.items.find(a => a.id === 'x').scale_type).toBe('linear')
+    expect(result.current.layerSettings.layers.PRESSURE.visible).toBe(false)
+
+    selectionApi.fanChartDuplicate.mockResolvedValue(ok({
+      success: true, data: { ...chart1, id: 77 },
+    }))
+    let res
+    await act(async () => { res = await result.current.handleDuplicateChart({ product_external_id: '' }) })
+    expect(res.ok).toBe(true)
+    expect(selectionApi.fanChartDuplicate).toHaveBeenCalledWith(1, { product_external_id: '' })
+    expect(result.current.selectedChart.id).toBe(77)
+  })
+})

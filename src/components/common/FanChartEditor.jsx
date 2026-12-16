@@ -1,15 +1,31 @@
-import { useMemo, useState, useCallback, useRef, useEffect } from 'react'
-import { scaleLog, scaleLinear } from '@visx/scale'
+/* eslint-disable react/prop-types */
+import { useMemo, useState, useCallback, useRef, useEffect, useId } from 'react'
 import { LinePath } from '@visx/shape'
-import { AxisBottom, AxisLeft } from '@visx/axis'
 import { GridRows, GridColumns } from '@visx/grid'
 import { curveMonotoneX, curveLinear } from 'd3-shape'
+import ChartAxes from '../fanchart/ChartAxes'
+import AnnotationsLayer from '../fanchart/AnnotationsLayer'
+import { defaultLayerSettings, normalizeAxes, LAYER_LABELS } from '../../pages/fanchart/chartConfig'
+import {
+  buildScale,
+  calibrationAspectRatio,
+  calibrationImageTransform,
+  clampToDomain,
+  clampView,
+  createViewScales,
+  generateTicks,
+  getLayerAxes,
+  getPrimaryAxes,
+  panView,
+  zoomAtPoint,
+} from '../../pages/fanchart/chartMath'
 
 const CURVE_COLORS = {
   PRESSURE: '#1d4ed8',  // синий
-  EFFICIENCY: '#16a34a',  // зелёный  
+  EFFICIENCY: '#16a34a',  // зелёный
   POWER: '#0072b6',  // голубой (как в оригинале)
   TIP_SPEED: '#9333ea',  // фиолетовый
+  NETWORK: '#6b7280',
 }
 
 export const CURVE_TYPE_LABELS = {
@@ -19,17 +35,14 @@ export const CURVE_TYPE_LABELS = {
   TIP_SPEED: 'Окружная скорость u(Q)',
 }
 
-function clampToScale(scale, value) {
-  const [min, max] = scale.domain()
-  return Math.max(min, Math.min(max, value))
-}
-
-function DraggablePoint({ cx, cy, onDragMove, onTooltip, color }) {
+function DraggablePoint({ cx, cy, onDragMove, onTooltip, color, onSelect, onBeforeEdit }) {
   const startPos = useRef(null)
 
   const handleMouseDown = (e) => {
     e.preventDefault()
     e.stopPropagation()
+    onSelect?.()
+    onBeforeEdit?.()
     startPos.current = { x: e.clientX, y: e.clientY }
 
     const onMove = (e) => {
@@ -76,7 +89,43 @@ export default function FanChartEditor({
   onCurveClick = null,
   xLabel = 'Q, тыс.м³/ч',
   yLabel = 'Pv, Па',
+  // Расширенные возможности
+  axes = null,
+  layerSettings = null,
+  activeLayer = 'PRESSURE',
+  annotations = [],
+  onUpdateAnnotation = null,
+  selectedPoint = null,
+  onSelectPoint = null,
+  onInsertPoint = null,
+  backgroundImage = null,
+  backgroundCalibration = null,
+  backgroundVisible = true,
+  backgroundOpacity = 0.65,
+  traceMode = false,
+  traceAnchors = [],
+  tracePreview = null,
+  onTraceClick = null,
+  chartKey = null,
+  onBeforeEdit = null,
+  snapEnabled = false,
 }) {
+  const resolvedAxes = useMemo(() => normalizeAxes(
+    axes?.items?.length ? axes : null,
+    {
+      xDomain: xDomainProp,
+      yDomain: yDomainProp,
+      scaleType,
+      xLabel,
+      yLabel,
+    },
+  ), [axes, xDomainProp, yDomainProp, scaleType, xLabel, yLabel])
+
+  const resolvedLayerSettings = useMemo(
+    () => layerSettings ?? defaultLayerSettings(),
+    [layerSettings],
+  )
+
   const rightMargin = useMemo(() => {
     const maxLabelLen = curves
       .filter(c => c.label)
@@ -84,43 +133,85 @@ export default function FanChartEditor({
     return Math.max(40, maxLabelLen * 6 + 16)
   }, [curves])
 
-  const margin = useMemo(() => (
-    { top: 20, right: rightMargin, bottom: 60, left: 65 }
-  ), [rightMargin])
+  const baseMargin = useMemo(() => {
+    const count = (orientations) => resolvedAxes.items
+      .filter(a => orientations.includes(a.orientation)).length
+    const leftCount = count(['left'])
+    const rightCount = count(['right'])
+    const bottomCount = count(['bottom'])
+    const topCount = count(['top'])
+    return {
+      top: topCount > 0 ? 20 + topCount * 34 + (topCount - 1) * 26 : 20,
+      right: Math.max(40, rightMargin, rightCount > 0 ? 64 + (rightCount - 1) * 56 : 0),
+      bottom: 60 + Math.max(0, bottomCount - 1) * 36,
+      left: 65 + Math.max(0, leftCount - 1) * 56,
+    }
+  }, [rightMargin, resolvedAxes])
 
-  const innerW = width - margin.left - margin.right
-  const innerH = height - margin.top - margin.bottom
+  const margin = useMemo(() => {
+    if (!backgroundImage || !backgroundCalibration || !backgroundVisible) return baseMargin
+    const { xAxis, yAxis } = getPrimaryAxes(resolvedAxes)
+    const targetAspect = calibrationAspectRatio(backgroundCalibration, xAxis, yAxis)
+    if (!targetAspect) return baseMargin
+    const availW = Math.max(10, width - baseMargin.left - baseMargin.right)
+    const availH = Math.max(10, height - baseMargin.top - baseMargin.bottom)
+    let w = availW
+    let h = availH
+    if (availW / availH > targetAspect) {
+      w = availH * targetAspect
+    } else {
+      h = availW / targetAspect
+    }
+    const extraX = Math.max(0, (availW - w) / 2)
+    const extraY = Math.max(0, (availH - h) / 2)
+    return {
+      left: baseMargin.left + extraX,
+      right: baseMargin.right + extraX,
+      top: baseMargin.top + extraY,
+      bottom: baseMargin.bottom + extraY,
+    }
+  }, [baseMargin, backgroundImage, backgroundCalibration, backgroundVisible, resolvedAxes, width, height])
 
-  const xDomain = useMemo(() => {
-    const [a, b] = xDomainProp
-    return [a <= 0 ? 0.01 : a, b]
-  }, [xDomainProp])
-
-  const yDomain = useMemo(() => {
-    const [a, b] = yDomainProp
-    return [a <= 0 ? 0.1 : a, b]
-  }, [yDomainProp])
+  const innerW = Math.max(10, width - margin.left - margin.right)
+  const innerH = Math.max(10, height - margin.top - margin.bottom)
 
   const curvesRef = useRef(curves)
   useEffect(() => { curvesRef.current = curves }, [curves])
 
   const [tooltip, setTooltip] = useState(null)
-  const svgRef = useRef(null)
-
-  const bgColor = document.documentElement.classList.contains('dark') ? '#171717' : '#ffffff'
-
-  const xScale = useMemo(() => {
-    const fn = scaleType === 'log' ? scaleLog : scaleLinear
-    return fn({ domain: xDomain, range: [0, innerW], ...(scaleType === 'log' ? { base: 10 } : {}) })
-  }, [xDomain, innerW, scaleType])
-
-  const yScale = useMemo(() => {
-    const fn = scaleType === 'log' ? scaleLog : scaleLinear
-    return fn({ domain: yDomain, range: [innerH, 0], ...(scaleType === 'log' ? { base: 10 } : {}) })
-  }, [yDomain, innerH, scaleType])
-
-  const [hoveredCurve, setHoveredCurve] = useState(null)
+  const [, setHoveredCurve] = useState(null)
   const [curveTooltip, setCurveTooltip] = useState(null)
+  const svgRef = useRef(null)
+  const clipId = `fanchart-clip-${useId().replace(/[:]/g, '')}`
+
+  const [view, setView] = useState({ k: 1, x0: 0, y0: 0 })
+
+  useEffect(() => {
+    setView({ k: 1, x0: 0, y0: 0 })
+  }, [chartKey])
+
+  useEffect(() => {
+    setView(v => clampView(v, innerW, innerH))
+  }, [innerW, innerH])
+
+  const viewInfo = useMemo(
+    () => createViewScales(resolvedAxes, innerW, innerH, view),
+    [resolvedAxes, innerW, innerH, view],
+  )
+  const { scales } = viewInfo
+  const { xAxis: primaryXAxis, yAxis: primaryYAxis } = getPrimaryAxes(resolvedAxes)
+  const primaryXScale = scales[primaryXAxis?.id]
+  const primaryYScale = scales[primaryYAxis?.id]
+
+  const getCurveScales = useCallback((curveType) => {
+    const { xAxis, yAxis } = getLayerAxes(resolvedAxes, curveType)
+    return {
+      xAxis,
+      yAxis,
+      xScale: scales[xAxis?.id],
+      yScale: scales[yAxis?.id],
+    }
+  }, [resolvedAxes, scales])
 
   const handleTooltip = useCallback((screenX, screenY) => {
     if (screenX === null) { setTooltip(null); return }
@@ -128,24 +219,71 @@ export default function FanChartEditor({
     if (!rect) return
     const svgX = screenX - rect.left - margin.left
     const svgY = screenY - rect.top - margin.top
+    if (!primaryXScale || !primaryYScale) return
     setTooltip({
-      x: +xScale.invert(svgX).toFixed(3),
-      y: +yScale.invert(svgY).toFixed(1),
+      x: +primaryXScale.invert(svgX).toFixed(3),
+      y: +primaryYScale.invert(svgY).toFixed(1),
       screenX: screenX - rect.left,
       screenY: screenY - rect.top,
     })
-  }, [xScale, yScale])
+  }, [primaryXScale, primaryYScale, margin])
+
+  const snapDataPoint = (x, y, xScale, yScale, xAxis, yAxis, ignoreCurveIdx, ignorePointIdx) => {
+    if (!snapEnabled || !xScale || !yScale || !xAxis || !yAxis) return { x, y }
+    let sx = xScale(x)
+    let sy = yScale(y)
+    let snappedX = x
+    let snappedY = y
+    let bestX = 7
+    for (const tick of generateTicks(xAxis.min, xAxis.max, xAxis.scale_type, 10)) {
+      const dist = Math.abs(xScale(tick) - sx)
+      if (dist < bestX) { bestX = dist; snappedX = tick }
+    }
+    let bestY = 7
+    for (const tick of generateTicks(yAxis.min, yAxis.max, yAxis.scale_type, 8)) {
+      const dist = Math.abs(yScale(tick) - sy)
+      if (dist < bestY) { bestY = dist; snappedY = tick }
+    }
+    let pointSnap = null
+    let bestPointDist = 9
+    ;(curvesRef.current || []).forEach((c, ci) => {
+      if (!isCurveVisible(c)) return
+      const scalesForCurve = getCurveScales(c.curve_type)
+      if (!scalesForCurve.xScale || !scalesForCurve.yScale) return
+      ;(c.points || []).forEach((p, pi) => {
+        if (ci === ignoreCurveIdx && pi === ignorePointIdx) return
+        const px = scalesForCurve.xScale(p.x)
+        const py = scalesForCurve.yScale(p.y)
+        const dist = Math.hypot(px - xScale(snappedX), py - yScale(snappedY))
+        if (dist < bestPointDist) {
+          bestPointDist = dist
+          pointSnap = p
+        }
+      })
+    })
+    if (pointSnap) return { x: pointSnap.x, y: pointSnap.y }
+    return { x: snappedX, y: snappedY }
+  }
 
   // Drag — обновляем через onChange наружу
   const handleDrag = (curveIdx, pointIdx, dx, dy) => {
     const next = curvesRef.current.map((c, ci) => {
       if (ci !== curveIdx) return c
+      const { xScale, yScale, xAxis, yAxis } = getCurveScales(c.curve_type)
+      if (!xScale || !yScale) return c
       return {
         ...c,
-        points: c.points.map((p, pi) => {
+        points: (c.points || []).map((p, pi) => {
           if (pi !== pointIdx) return p
-          const newX = clampToScale(xScale, xScale.invert(xScale(p.x) + dx))
-          const newY = clampToScale(yScale, yScale.invert(yScale(p.y) + dy))
+          let newX = xScale.invert(xScale(p.x) + dx)
+          let newY = yScale.invert(yScale(p.y) + dy)
+          if (xAxis) newX = clampToDomain(newX, xAxis)
+          if (yAxis) newY = clampToDomain(newY, yAxis)
+          if (xAxis?.scale_type === 'log' && newX <= 0) newX = p.x
+          if (yAxis?.scale_type === 'log' && newY <= 0) newY = p.y
+          const snapped = snapDataPoint(newX, newY, xScale, yScale, xAxis, yAxis, curveIdx, pointIdx)
+          newX = snapped.x
+          newY = snapped.y
           return { ...p, x: +newX.toFixed(4), y: +newY.toFixed(4) }
         }),
       }
@@ -153,187 +291,250 @@ export default function FanChartEditor({
     onChange?.(next)
   }
 
-  const xTicksAll = useMemo(() => {
-    if (scaleType !== 'log') {
-      // Для линейной — равномерные тики (5-10 штук)
-      const [xMin, xMax] = xDomain
-      const step = (xMax - xMin) / 8
-      const magnitude = Math.pow(10, Math.floor(Math.log10(step)))
-      const niceStep = Math.ceil(step / magnitude) * magnitude
-      const ticks = []
-      const start = Math.ceil(xMin / niceStep) * niceStep
-      for (let v = start; v <= xMax + niceStep * 0.01; v += niceStep) {
-        ticks.push(parseFloat(v.toPrecision(10)))
-      }
-      return ticks
+  const clientToPlot = (clientX, clientY) => {
+    const rect = svgRef.current?.getBoundingClientRect()
+    if (!rect) return null
+    return {
+      sx: clientX - rect.left - margin.left,
+      sy: clientY - rect.top - margin.top,
+      rect,
     }
-    const [xMin, xMax] = xDomain
-    const ticks = []
-    const minExp = Math.floor(Math.log10(xMin))
-    const maxExp = Math.ceil(Math.log10(xMax))
-    for (let exp = minExp; exp <= maxExp; exp++) {
-      for (const mult of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
-        const v = parseFloat((mult * 10 ** exp).toPrecision(10))
-        if (v >= xMin * 0.999 && v <= xMax * 1.001) ticks.push(v)
-      }
-    }
-    return ticks
-  }, [xDomain, innerW, scaleType])
+  }
 
-  const yTicksAll = useMemo(() => {
-    if (scaleType !== 'log') {
-      const [yMin, yMax] = yDomain
-      const step = (yMax - yMin) / 8
-      const magnitude = Math.pow(10, Math.floor(Math.log10(step)))
-      const niceStep = Math.ceil(step / magnitude) * magnitude
-      const ticks = []
-      const start = Math.ceil(yMin / niceStep) * niceStep
-      for (let v = start; v <= yMax + niceStep * 0.01; v += niceStep) {
-        ticks.push(parseFloat(v.toPrecision(10)))
-      }
-      return ticks
-    }
-    const [yMin, yMax] = yDomain
-    const ticks = []
-    const minExp = Math.floor(Math.log10(yMin))
-    const maxExp = Math.ceil(Math.log10(yMax))
-    for (let exp = minExp; exp <= maxExp; exp++) {
-      for (const mult of [1, 2, 3, 4, 5, 6, 7, 8, 9]) {
-        const v = mult * 10 ** exp
-        if (v >= yMin && v <= yMax) ticks.push(v)
-      }
-    }
-    return ticks
-  }, [yDomain, innerH, scaleType])
+  const handlePlotClick = (e) => {
+    if (e.target.tagName === 'circle') return
+    const pos = clientToPlot(e.clientX, e.clientY)
+    if (!pos) return
 
-  // ← добавить сразу после:
-  const xTicksLabels = useMemo(
-    () => filterTicks(xTicksAll ?? [], xScale, 28),
-    [xTicksAll, xScale]
+    if (traceMode && onTraceClick) {
+      if (!primaryXScale || !primaryYScale) return
+      const x = +primaryXScale.invert(pos.sx).toFixed(3)
+      const y = +primaryYScale.invert(pos.sy).toFixed(1)
+      if (x > 0 && y > 0) onTraceClick({ x, y })
+      return
+    }
+
+    if (!editable || !activeCurveId || editTool !== 'add') return
+    const activeCurve = curves.find(c => String(c.id) === String(activeCurveId))
+    if (activeCurve && isCurveLocked(activeCurve)) return
+    const layerType = activeCurve?.curve_type ?? activeLayer
+    const { xScale, yScale, xAxis, yAxis } = getCurveScales(layerType)
+    if (!xScale || !yScale) return
+    let x = xScale.invert(pos.sx)
+    let y = yScale.invert(pos.sy)
+    const snapped = snapDataPoint(x, y, xScale, yScale, xAxis, yAxis, -1, -1)
+    x = +Number(snapped.x).toFixed(3)
+    y = +Number(snapped.y).toFixed(1)
+    if (x > 0 && y > 0) onAddPoint?.(activeCurveId, { x, y })
+  }
+
+  const handlePlotMouseDown = (e) => {
+    const shouldPan = e.button === 1 || editTool === 'pan' || e.altKey
+    if (!shouldPan) return
+    e.preventDefault()
+    let lastX = e.clientX
+    let lastY = e.clientY
+    const onMove = (ev) => {
+      const dx = ev.clientX - lastX
+      const dy = ev.clientY - lastY
+      lastX = ev.clientX
+      lastY = ev.clientY
+      setView(v => panView(v, innerW, innerH, dx, dy))
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  const handleWheel = (e) => {
+    const pos = clientToPlot(e.clientX, e.clientY)
+    if (!pos) return
+    if (pos.sx < 0 || pos.sy < 0 || pos.sx > innerW || pos.sy > innerH) return
+    if (e.cancelable) e.preventDefault()
+    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15
+    setView(v => zoomAtPoint(v, innerW, innerH, pos.sx, pos.sy, factor))
+  }
+  const wheelHandlerRef = useRef(null)
+  wheelHandlerRef.current = handleWheel
+  useEffect(() => {
+    const svg = svgRef.current
+    if (!svg) return undefined
+    const listener = (e) => wheelHandlerRef.current?.(e)
+    svg.addEventListener('wheel', listener, { passive: false })
+    return () => svg.removeEventListener('wheel', listener)
+  }, [])
+
+  const primaryXD = viewInfo.domains[primaryXAxis?.id] ?? [0.3, 2]
+  const primaryYD = viewInfo.domains[primaryYAxis?.id] ?? [60, 1000]
+  const primaryXMin = primaryXD[0]
+  const primaryXMax = primaryXD[1]
+  const primaryYMin = primaryYD[0]
+  const primaryYMax = primaryYD[1]
+  const primaryXScaleType = primaryXAxis?.scale_type ?? 'log'
+  const primaryYScaleType = primaryYAxis?.scale_type ?? 'log'
+  const gridXTicks = useMemo(
+    () => generateTicks(primaryXMin, primaryXMax, primaryXScaleType, 10),
+    [primaryXMin, primaryXMax, primaryXScaleType],
   )
-  const yTicksLabels = useMemo(
-    () => filterTicks(yTicksAll ?? [], yScale, 18),
-    [yTicksAll, yScale]
+  const gridYTicks = useMemo(
+    () => generateTicks(primaryYMin, primaryYMax, primaryYScaleType, 8),
+    [primaryYMin, primaryYMax, primaryYScaleType],
   )
 
-  function filterTicks(ticks, scale, minPx) {
-    if (!ticks.length) return ticks
-    const result = [ticks[0]]
-    for (let i = 1; i < ticks.length; i++) {
-      const prev = result[result.length - 1]
-      const dist = Math.abs(scale(ticks[i]) - scale(prev))
-      if (dist >= minPx) result.push(ticks[i])
-    }
-    return result
+  const isCurveVisible = (curve) => (
+    resolvedLayerSettings.layers?.[curve.curve_type]?.visible !== false
+  )
+  const isCurveLocked = (curve) => (
+    resolvedLayerSettings.layers?.[curve.curve_type]?.locked === true
+  )
+
+  const curveColor = (curve) => {
+    const layerCfg = resolvedLayerSettings.layers?.[curve.curve_type]
+    if (curve.color) return curve.color
+    if (layerCfg?.color) return layerCfg.color
+    if (curve.curve_type === 'PRESSURE') return '#111827'
+    return CURVE_COLORS[curve.curve_type] ?? '#374151'
   }
 
   const labelPositions = useMemo(() => {
     const MIN_PX = 14
-
-    // Для каждой кривой пробуем конец, потом начало — берём где больше места
-    const positions = curves
-      .filter(c => c.points?.length > 0 && c.label)
-      .map(curve => {
-        const sorted = [...curve.points].sort((a, b) => a.x - b.x)
-        // Берём точку на 85% длины кривой по X
-        const targetX = sorted[0].x + (sorted.at(-1).x - sorted[0].x) * 0.85
-        const pt = sorted.reduce((best, p) =>
-          Math.abs(p.x - targetX) < Math.abs(best.x - targetX) ? p : best
-        )
-        return { id: curve.id, x: pt.x, y: pt.y, labelY: pt.y, label: curve.label }
+    const items = []
+    ;(curves || []).forEach(curve => {
+      if (!isCurveVisible(curve)) return
+      if (!curve.points?.length || !curve.label) return
+      const { xScale, yScale } = getCurveScales(curve.curve_type)
+      if (!xScale || !yScale) return
+      const sorted = [...curve.points].sort((a, b) => a.x - b.x)
+      const targetX = sorted[0].x + (sorted.at(-1).x - sorted[0].x) * 0.85
+      const pt = sorted.reduce((best, p) =>
+        Math.abs(p.x - targetX) < Math.abs(best.x - targetX) ? p : best)
+      const sx = xScale(pt.x)
+      const sy = yScale(pt.y)
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) return
+      items.push({
+        id: curve.id, curve, sx, sy, labelScreenY: sy,
+        label: curve.label, color: curveColor(curve),
       })
-      .sort((a, b) => yScale(a.y) - yScale(b.y))
+    })
 
-    // Разнос: сначала вниз
-    for (let i = 1; i < positions.length; i++) {
-      const prevPx = yScale(positions[i - 1].labelY)
-      const currPx = yScale(positions[i].labelY)
-      if (currPx - prevPx < MIN_PX)
-        positions[i].labelY = yScale.invert(prevPx + MIN_PX)
+    items.sort((a, b) => a.labelScreenY - b.labelScreenY)
+    for (let i = 1; i < items.length; i++) {
+      if (items[i].labelScreenY - items[i - 1].labelScreenY < MIN_PX) {
+        items[i].labelScreenY = items[i - 1].labelScreenY + MIN_PX
+      }
     }
-
-    // Если вышли за нижнюю границу — разносим обратно вверх
-    const [yMin] = yScale.domain()
-    for (let i = positions.length - 1; i >= 0; i--) {
-      if (positions[i].labelY < yMin) {
-        positions[i].labelY = yMin
-        if (i > 0) {
-          const currPx = yScale(positions[i].labelY)
-          const prevPx = yScale(positions[i - 1].labelY)
-          if (prevPx - currPx < MIN_PX)
-            positions[i - 1].labelY = yScale.invert(currPx - MIN_PX)
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].labelScreenY > innerH) {
+        items[i].labelScreenY = innerH
+        if (i > 0 && items[i].labelScreenY - items[i - 1].labelScreenY < MIN_PX) {
+          items[i - 1].labelScreenY = items[i].labelScreenY - MIN_PX
         }
       }
     }
+    return items
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [curves, resolvedAxes, scales, resolvedLayerSettings, innerH])
 
-    return positions
-  }, [curves, yScale])
+  const bgTransform = useMemo(() => {
+    if (!backgroundCalibration || !primaryXAxis || !primaryYAxis) return null
+    const xDom = viewInfo.domains[primaryXAxis.id] ?? [primaryXAxis.min, primaryXAxis.max]
+    const yDom = viewInfo.domains[primaryYAxis.id] ?? [primaryYAxis.min, primaryYAxis.max]
+    const xScale = buildScale(primaryXAxis.scale_type, xDom, [0, innerW], { clamp: false })
+    const yScale = buildScale(primaryYAxis.scale_type, yDom, [innerH, 0], { clamp: false })
+    return calibrationImageTransform(backgroundCalibration, xScale, yScale)
+  }, [backgroundCalibration, primaryXAxis, primaryYAxis, viewInfo.domains, innerW, innerH])
+
+  const visibleCurves = (curves || []).filter(isCurveVisible)
+  const traceActiveCurve = (curves || []).find(c => String(c.id) === String(activeCurveId))
+  const traceLayerType = traceActiveCurve?.curve_type ?? activeLayer
+  const traceScales = getCurveScales(traceLayerType)
+  const operatingColor = (op) => (
+    op.is_target ? '#f97316' : op.in_working_zone !== false ? '#0891b2' : '#ef4444'
+  )
 
   return (
-    <div className="bg-white rounded-xl border border-gray-200 p-2 w-full">
-      <svg ref={svgRef} width={width} height={height}>
+    <div className="bg-white rounded-xl border border-gray-200 p-2 w-full relative">
+      <div className="absolute top-3 right-3 z-10 flex items-center gap-1">
+        <button
+          type="button"
+          title="Приблизить"
+          onClick={() => setView(v => zoomAtPoint(v, innerW, innerH, innerW / 2, innerH / 2, 1.25))}
+          className="px-2 py-0.5 text-xs rounded border border-gray-200 bg-white hover:bg-gray-50 text-gray-600"
+        >+</button>
+        <button
+          type="button"
+          title="Отдалить"
+          onClick={() => setView(v => zoomAtPoint(v, innerW, innerH, innerW / 2, innerH / 2, 0.8))}
+          className="px-2 py-0.5 text-xs rounded border border-gray-200 bg-white hover:bg-gray-50 text-gray-600"
+        >−</button>
+        <button
+          type="button"
+          title="Сбросить масштаб"
+          onClick={() => setView({ k: 1, x0: 0, y0: 0 })}
+          className="px-2 py-0.5 text-xs rounded border border-gray-200 bg-white hover:bg-gray-50 text-gray-600"
+        >⤢</button>
+      </div>
+      <svg
+        ref={svgRef}
+        width={width}
+        height={height}
+        style={{ touchAction: 'none' }}
+      >
+        <defs>
+          <clipPath id={clipId}>
+            <path d={`M0 0 H${innerW} V${innerH} H0 Z`} />
+          </clipPath>
+        </defs>
         <g
           transform={`translate(${margin.left},${margin.top})`}
-          onClick={editable && activeCurveId && editTool === 'add' ? (e) => {
-            if (e.target.tagName === 'circle') return
-            const rect = svgRef.current?.getBoundingClientRect()
-            if (!rect) return
-            const svgX = e.clientX - rect.left - margin.left
-            const svgY = e.clientY - rect.top - margin.top
-            const x = +xScale.invert(svgX).toFixed(3)
-            const y = +yScale.invert(svgY).toFixed(1)
-            if (x > 0 && y > 0) onAddPoint?.(activeCurveId, { x, y })
-          } : undefined}
           style={{
-            cursor: editable && activeCurveId
-              ? (editTool === 'add' ? 'crosshair' : 'default')
-              : 'default'
+            cursor: traceMode
+              ? 'crosshair'
+              : editable && activeCurveId
+                ? (editTool === 'add' ? 'crosshair' : editTool === 'pan' ? 'grab' : 'default')
+                : 'default',
           }}
         >
-          {/* Невидимая область для перехвата кликов */}
-          <rect width={innerW} height={innerH} fill="transparent" />
-          <GridRows scale={yScale} width={innerW}
-            stroke="#e5e7eb" strokeDasharray="3,3" tickValues={yTicksAll} />
-          <GridColumns scale={xScale} height={innerH}
-            stroke="#e5e7eb" strokeDasharray="3,3" tickValues={xTicksAll} />
+          {/* Невидимая область для перехвата кликов/панорамирования */}
+          <rect
+            width={innerW} height={innerH} fill="transparent"
+            onClick={handlePlotClick}
+            onMouseDown={handlePlotMouseDown}
+          />
 
-          <AxisBottom top={innerH} scale={xScale} tickValues={xTicksLabels}
-            tickFormat={v => {
-              if (v >= 1000) return `${Math.round(v)}`
-              if (v >= 1) return String(v)
-              return String(parseFloat(v.toPrecision(2)))
-            }}
-            labelProps={{ fontSize: 12, fill: '#6b7280', textAnchor: 'middle', dy: 38 }}
-            tickLabelProps={{ fontSize: 10, fill: '#6b7280', textAnchor: 'middle' }}
-            stroke="#9ca3af" tickStroke="#9ca3af" />
+          {/* Подложка (только в редакторе, если задана и видима) */}
+          {backgroundImage && backgroundCalibration && backgroundVisible && bgTransform && (
+            <g clipPath={`url(#${clipId})`} pointerEvents="none">
+              <image
+                href={backgroundImage}
+                width={bgTransform.width}
+                height={bgTransform.height}
+                transform={bgTransform.matrix}
+                opacity={backgroundOpacity}
+                preserveAspectRatio="none"
+              />
+            </g>
+          )}
 
-          {/* Подпись оси X */}
-          <text x={innerW} y={innerH + 48} textAnchor="end" fontSize={12} fill="#6b7280">
-            {xLabel}
-          </text>
+          <g pointerEvents="none">
+            <GridRows scale={primaryYScale} width={innerW}
+              stroke="#e5e7eb" strokeDasharray="3,3" tickValues={gridYTicks} />
+            <GridColumns scale={primaryXScale} height={innerH}
+              stroke="#e5e7eb" strokeDasharray="3,3" tickValues={gridXTicks} />
+          </g>
 
-          <AxisLeft scale={yScale} tickValues={yTicksLabels}
-            tickFormat={v => {
-              if (v >= 1) return String(v)
-              if (v >= 0.01) return String(parseFloat(v.toPrecision(2)))
-              return String(parseFloat(v.toPrecision(1)))
-            }}
-            labelProps={{ fontSize: 12, fill: '#6b7280', textAnchor: 'middle', dx: -42 }}
-            tickLabelProps={{ fontSize: 10, fill: '#6b7280', textAnchor: 'end', dy: 3 }}
-            stroke="#9ca3af" tickStroke="#9ca3af" />
-
-          {/* Подпись оси Y */}
-          <text x={-margin.left + 4} y={-8} textAnchor="start" fontSize={12} fill="#6b7280">
-            {yLabel}
-          </text>
-
-          {curves.map((curve, ci) => {
-            const color = curve.color || (
-              curve.curve_type === 'PRESSURE' ? '#111827' : (CURVE_COLORS[curve.curve_type] ?? '#374151')
-            )
-            // eslint-disable-next-line eqeqeq
-            const isActive = activeCurveId != null && curve.id == activeCurveId
-            const sorted = [...curve.points].sort((a, b) => a.x - b.x)
+          {visibleCurves.map((curve, ci) => {
+            const color = curveColor(curve)
+            const layerCfg = resolvedLayerSettings.layers?.[curve.curve_type] ?? {}
+            const isActive = activeCurveId != null && String(curve.id) === String(activeCurveId)
+            const locked = isCurveLocked(curve)
+            const { xScale, yScale } = getCurveScales(curve.curve_type)
+            if (!xScale || !yScale) return null
+            const sorted = [...(curve.points || [])].sort((a, b) => a.x - b.x)
+            const opacity = (layerCfg.opacity ?? 1) * (activeCurveId && !isActive ? 0.35 : 1)
 
             return (
               <g key={curve.id ?? ci}>
@@ -349,18 +550,29 @@ export default function FanChartEditor({
                         curve.curve_type === 'EFFICIENCY' ? 0.8 : 1.5
                     }
                     fill="none"
-                    opacity={activeCurveId && !isActive ? 0.35 : 1}
+                    opacity={opacity}
                     onClick={() => onCurveClick?.(curve.id)}
+                    onDoubleClick={(e) => {
+                      if (!editable || locked || !onInsertPoint) return
+                      e.stopPropagation()
+                      const pos = clientToPlot(e.clientX, e.clientY)
+                      if (!pos) return
+                      const x = +xScale.invert(pos.sx).toFixed(3)
+                      const y = +yScale.invert(pos.sy).toFixed(1)
+                      if (x > 0 && y > 0) onInsertPoint(curve.id, { x, y })
+                    }}
                     style={{ cursor: 'pointer' }}
                     onMouseEnter={(e) => {
                       setHoveredCurve(curve.id)
                       const rect = svgRef.current?.getBoundingClientRect()
-                      if (rect) setCurveTooltip({
-                        label: curve.label || CURVE_TYPE_LABELS[curve.curve_type] || curve.curve_type,
-                        color,
-                        x: e.clientX - rect.left,
-                        y: e.clientY - rect.top - 10,
-                      })
+                      if (rect) {
+                        setCurveTooltip({
+                          label: curve.label || LAYER_LABELS[curve.curve_type] || curve.curve_type,
+                          color,
+                          x: e.clientX - rect.left,
+                          y: e.clientY - rect.top - 10,
+                        })
+                      }
                     }}
                     onMouseLeave={() => {
                       setHoveredCurve(null)
@@ -368,7 +580,7 @@ export default function FanChartEditor({
                     }}
                   />
                 )}
-                {editable && curve.points.map((pt, pi) => (
+                {editable && !locked && (curve.points || []).map((pt, pi) => (
                   <DraggablePoint
                     key={pi}
                     cx={xScale(pt.x)}
@@ -376,32 +588,55 @@ export default function FanChartEditor({
                     color={color}
                     onDragMove={(dx, dy) => handleDrag(ci, pi, dx, dy)}
                     onTooltip={handleTooltip}
+                    onSelect={() => onSelectPoint?.(curve.id, pi)}
+                    onBeforeEdit={onBeforeEdit}
                   />
                 ))}
+                {editable && selectedPoint
+                  && String(selectedPoint.curveId) === String(curve.id)
+                  && curve.points?.[selectedPoint.pointIndex] && (
+                  <circle
+                    cx={xScale(curve.points[selectedPoint.pointIndex].x)}
+                    cy={yScale(curve.points[selectedPoint.pointIndex].y)}
+                    r={8}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={1.5}
+                    pointerEvents="none"
+                  />
+                )}
               </g>
             )
           })}
-          {/* Подписи кривых с разносом по Y */}
+
+          {/* Выноски (пользовательские подписи с указателями) */}
+          <AnnotationsLayer
+            annotations={annotations}
+            curves={curves}
+            axes={resolvedAxes}
+            scales={scales}
+            editable={editable}
+            layerSettings={resolvedLayerSettings}
+            onUpdate={onUpdateAnnotation}
+            onBeforeEdit={onBeforeEdit}
+          />
+
+          {/* Автоматические метки кривых */}
           {labelPositions.map(pos => {
-            const curve = curves.find(c => c.id === pos.id)
-            const color = curve?.color ||
-              (curve?.curve_type === 'PRESSURE' ? '#111827' : (CURVE_COLORS[curve?.curve_type] ?? '#374151'))
-            const isActive = activeCurveId != null && pos.id == activeCurveId
+            const isActive = activeCurveId != null && String(pos.id) === String(activeCurveId)
             const labelW = pos.label.length * 6 + 8
             const labelH = 14
-
             return (
               <g key={`label-${pos.id}`}
-                opacity={activeCurveId && !isActive ? 0.35 : 1}>
+                opacity={(activeCurveId && !isActive ? 0.35 : 1)}>
                 <line
-                  x1={xScale(pos.x)} y1={yScale(pos.y)}
-                  x2={xScale(pos.x) + 4} y2={yScale(pos.labelY)}
-                  stroke={color} strokeWidth={0.5} opacity={0.6}
+                  x1={pos.sx} y1={pos.sy}
+                  x2={pos.sx + 4} y2={pos.labelScreenY}
+                  stroke={pos.color} strokeWidth={0.5} opacity={0.6}
                 />
-                {/* Фоновый прямоугольник */}
                 <rect
-                  x={xScale(pos.x) + 6}
-                  y={yScale(pos.labelY) - labelH / 2 - 1}
+                  x={pos.sx + 6}
+                  y={pos.labelScreenY - labelH / 2 - 1}
                   width={labelW}
                   height={labelH + 2}
                   rx={2}
@@ -409,9 +644,10 @@ export default function FanChartEditor({
                   opacity={0.85}
                 />
                 <text
-                  x={xScale(pos.x) + 10}
-                  y={yScale(pos.labelY)}
-                  fontSize={10} fill={bgColor}
+                  x={pos.sx + 10}
+                  y={pos.labelScreenY}
+                  fontSize={10}
+                  fill={pos.color === '#ffffff' ? '#111827' : pos.color}
                   dominantBaseline="middle"
                 >
                   {pos.label}
@@ -421,12 +657,10 @@ export default function FanChartEditor({
           })}
 
           {/* Рабочие точки */}
-          {operatingPoint && operatingPoint.map((op, i) => {
-            const cx = xScale(op.q)
-            const cy = yScale(op.pv)
-            const color = op.is_target
-              ? '#f97316'
-              : op.in_working_zone !== false ? '#0891b2' : '#ef4444'
+          {operatingPoint && primaryXScale && primaryYScale && operatingPoint.map((op, i) => {
+            const cx = primaryXScale(op.q)
+            const cy = primaryYScale(op.pv)
+            const color = operatingColor(op)
             const line1 = `Q=${op.q} тыс.м³/ч`
             const line2 = `Pv=${op.pv} Па`
             const labelW = Math.max(line1.length, line2.length) * 6.5 + 12
@@ -434,7 +668,7 @@ export default function FanChartEditor({
             // Чередуем: чётные — вправо-вверх, нечётные — влево-вверх
             const side = i % 2 === 0 ? 1 : -1
             const offsetX = side === 1 ? 10 : -(labelW + 10)
-            const offsetY = -20 - Math.floor(i / 2) * 50  // каждая пара ниже предыдущей
+            const offsetY = -20 - Math.floor(i / 2) * 50
 
             return (
               <g key={i}>
@@ -443,7 +677,6 @@ export default function FanChartEditor({
                 <line x1={0} y1={cy} x2={cx} y2={cy}
                   stroke={color} strokeWidth={1} strokeDasharray="4,3" opacity={0.5} />
                 <circle cx={cx} cy={cy} r={6} fill={color} stroke="white" strokeWidth={2} />
-                {/* Линия от точки до подписи */}
                 <line
                   x1={cx} y1={cy}
                   x2={cx + offsetX + (side === 1 ? 0 : labelW)}
@@ -467,6 +700,38 @@ export default function FanChartEditor({
               </g>
             )
           })}
+
+          {/* Якоря и предпросмотр трассировки */}
+          {traceMode && primaryXScale && primaryYScale && traceAnchors?.map((a, i) => (
+            <circle
+              key={`trace-anchor-${i}`}
+              cx={primaryXScale(a.x)} cy={primaryYScale(a.y)} r={5}
+              fill="#f59e0b" stroke="white" strokeWidth={1.5}
+              pointerEvents="none"
+            />
+          ))}
+          {tracePreview?.length >= 2 && traceScales.xScale && traceScales.yScale && (
+            <polyline
+              points={tracePreview.map(p => `${traceScales.xScale(p.x)},${traceScales.yScale(p.y)}`).join(' ')}
+              fill="none"
+              stroke="#f59e0b"
+              strokeWidth={2}
+              strokeDasharray="4 3"
+              pointerEvents="none"
+            />
+          )}
+
+          <g pointerEvents="none">
+            <ChartAxes
+              axes={resolvedAxes}
+              scales={scales}
+              domains={viewInfo.domains}
+              innerW={innerW}
+              innerH={innerH}
+              margin={margin}
+              primaryIds={{ x: resolvedAxes.primary_x, y: resolvedAxes.primary_y }}
+            />
+          </g>
         </g>
 
         {tooltip && (

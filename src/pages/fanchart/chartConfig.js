@@ -1,0 +1,457 @@
+// Нормализация и значения по умолчанию для расширенной конфигурации графика:
+// оси, слои, выноски, подложка и калибровка. Старые графики без этих полей
+// должны открываться как раньше — через значения по умолчанию.
+
+export const CURVE_TYPE_ORDER = ['PRESSURE', 'EFFICIENCY', 'POWER', 'TIP_SPEED', 'NETWORK']
+
+export const LAYER_LABELS = {
+  PRESSURE: 'Давление Pv(Q)',
+  EFFICIENCY: 'КПД η(Q)',
+  POWER: 'Мощность Nu(Q)',
+  TIP_SPEED: 'Окружная скорость u(Q)',
+  NETWORK: 'Сеть',
+}
+
+export const DEFAULT_LAYER_COLORS = {
+  PRESSURE: '#111827',
+  EFFICIENCY: '#16a34a',
+  POWER: '#0072b6',
+  TIP_SPEED: '#9333ea',
+  NETWORK: '#6b7280',
+}
+
+const VALID_SCALES = ['log', 'linear']
+const X_ORIENTATIONS = ['bottom', 'top']
+const Y_ORIENTATIONS = ['left', 'right']
+
+function numOr(value, fallback) {
+  const n = typeof value === 'string' ? parseFloat(value.replace(',', '.')) : Number(value)
+  return Number.isFinite(n) ? n : fallback
+}
+
+function normalizeDomain(min, max, scaleType, fallbackMin, fallbackMax) {
+  let a = numOr(min, fallbackMin)
+  let b = numOr(max, fallbackMax)
+  if (scaleType === 'log') {
+    if (a <= 0) a = fallbackMin > 0 ? fallbackMin : 0.01
+    if (b <= 0) b = fallbackMax > 0 ? fallbackMax : a * 10
+  }
+  if (!(a < b)) {
+    a = fallbackMin
+    b = fallbackMax > fallbackMin ? fallbackMax : fallbackMin * 10
+  }
+  return [a, b]
+}
+
+function normalizeScaleType(value, fallback = 'log') {
+  return VALID_SCALES.includes(value) ? value : fallback
+}
+
+export function defaultLayerSettings() {
+  return {
+    order: [...CURVE_TYPE_ORDER],
+    layers: Object.fromEntries(CURVE_TYPE_ORDER.map(type => [type, {
+      visible: true,
+      locked: false,
+      opacity: 1,
+      color: DEFAULT_LAYER_COLORS[type],
+    }])),
+  }
+}
+
+export function normalizeLayerSettings(raw) {
+  const base = defaultLayerSettings()
+  if (!raw || typeof raw !== 'object') return base
+
+  const order = Array.isArray(raw.order)
+    ? [...raw.order.filter(t => CURVE_TYPE_ORDER.includes(t)), ...CURVE_TYPE_ORDER.filter(t => !raw.order.includes(t))]
+    : base.order
+
+  const layers = { ...base.layers }
+  if (raw.layers && typeof raw.layers === 'object') {
+    for (const type of CURVE_TYPE_ORDER) {
+      const src = raw.layers[type]
+      if (!src || typeof src !== 'object') continue
+      layers[type] = {
+        ...layers[type],
+        visible: src.visible !== false,
+        locked: src.locked === true,
+        opacity: Number.isFinite(Number(src.opacity)) ? Math.max(0, Math.min(1, Number(src.opacity))) : 1,
+        color: typeof src.color === 'string' && src.color ? src.color : layers[type].color,
+      }
+    }
+  }
+  return { order, layers }
+}
+
+export function defaultPrimaryAxes({
+  xDomain = [0.3, 2],
+  yDomain = [60, 1000],
+  scaleType = 'log',
+  xScaleType,
+  yScaleType,
+  xLabel = 'Q, тыс.м³/ч',
+  yLabel = 'Pv, Па',
+  xUnit = 'тыс.м³/ч',
+  yUnit = 'Па',
+} = {}) {
+  const sx = normalizeScaleType(xScaleType ?? scaleType)
+  const sy = normalizeScaleType(yScaleType ?? scaleType)
+  const [xMin, xMax] = normalizeDomain(xDomain[0], xDomain[1], sx, 0.3, 2)
+  const [yMin, yMax] = normalizeDomain(yDomain[0], yDomain[1], sy, 60, 1000)
+  return {
+    primary_x: 'x',
+    primary_y: 'y',
+    items: [
+      {
+        id: 'x', orientation: 'bottom', position: 0, label: xLabel, unit: xUnit,
+        scale_type: sx, min: xMin, max: xMax, show_ticks: true,
+      },
+      {
+        id: 'y', orientation: 'left', position: 0, label: yLabel, unit: yUnit,
+        scale_type: sy, min: yMin, max: yMax, show_ticks: true,
+      },
+    ],
+    layer_axes: Object.fromEntries(CURVE_TYPE_ORDER.map(type => [type, { x_axis: 'x', y_axis: 'y' }])),
+  }
+}
+
+export function normalizeAxes(raw, fallback = {}) {
+  const base = defaultPrimaryAxes(fallback)
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items) || raw.items.length === 0) {
+    return base
+  }
+
+  const usedIds = new Set()
+  const items = []
+  for (const item of raw.items) {
+    if (!item || typeof item !== 'object') continue
+    let id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : null
+    if (!id || usedIds.has(id)) id = `axis_${items.length + 1}`
+    while (usedIds.has(id)) id = `${id}_1`
+    usedIds.add(id)
+
+    const orientation = [...X_ORIENTATIONS, ...Y_ORIENTATIONS].includes(item.orientation)
+      ? item.orientation
+      : 'left'
+    const isX = X_ORIENTATIONS.includes(orientation)
+    const fallbackAxis = isX ? base.items[0] : base.items[1]
+    const scaleType = normalizeScaleType(item.scale_type, fallbackAxis.scale_type)
+    const [min, max] = normalizeDomain(item.min, item.max, scaleType, fallbackAxis.min, fallbackAxis.max)
+    items.push({
+      id,
+      orientation,
+      position: Number.isFinite(Number(item.position)) ? Number(item.position) : 0,
+      label: typeof item.label === 'string' ? item.label : fallbackAxis.label,
+      unit: typeof item.unit === 'string' ? item.unit : fallbackAxis.unit,
+      scale_type: scaleType,
+      min,
+      max,
+      show_ticks: item.show_ticks !== false,
+      color: typeof item.color === 'string' ? item.color : undefined,
+    })
+  }
+
+  // Гарантируем наличие базовых X и Y осей.
+  if (!items.some(a => X_ORIENTATIONS.includes(a.orientation))) {
+    items.push(base.items[0])
+    usedIds.add('x')
+  }
+  if (!items.some(a => Y_ORIENTATIONS.includes(a.orientation))) {
+    items.push(base.items[1])
+    usedIds.add('y')
+  }
+
+  let primaryX = raw.primary_x
+  if (!items.some(a => a.id === primaryX && X_ORIENTATIONS.includes(a.orientation))) {
+    primaryX = items.find(a => X_ORIENTATIONS.includes(a.orientation)).id
+  }
+  let primaryY = raw.primary_y
+  if (!items.some(a => a.id === primaryY && Y_ORIENTATIONS.includes(a.orientation))) {
+    primaryY = items.find(a => Y_ORIENTATIONS.includes(a.orientation)).id
+  }
+
+  const xIds = items.filter(a => X_ORIENTATIONS.includes(a.orientation)).map(a => a.id)
+  const yIds = items.filter(a => Y_ORIENTATIONS.includes(a.orientation)).map(a => a.id)
+  const layerAxesRaw = raw.layer_axes && typeof raw.layer_axes === 'object' ? raw.layer_axes : {}
+  const layer_axes = {}
+  for (const type of CURVE_TYPE_ORDER) {
+    const src = layerAxesRaw[type] && typeof layerAxesRaw[type] === 'object' ? layerAxesRaw[type] : {}
+    layer_axes[type] = {
+      x_axis: xIds.includes(src.x_axis) ? src.x_axis : primaryX,
+      y_axis: yIds.includes(src.y_axis) ? src.y_axis : primaryY,
+    }
+  }
+
+  return { primary_x: primaryX, primary_y: primaryY, items, layer_axes }
+}
+
+export function normalizeAnnotations(raw) {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter(a => a && typeof a === 'object')
+    .map((a, i) => ({
+      id: typeof a.id === 'string' && a.id ? a.id : `ann_${i}_${Date.now()}`,
+      text: typeof a.text === 'string' ? a.text : '',
+      curve_id: a.curve_id ?? null,
+      point_index: Number.isInteger(a.point_index) ? a.point_index : null,
+      anchor: {
+        x: numOr(a.anchor?.x, 0),
+        y: numOr(a.anchor?.y, 0),
+      },
+      label: {
+        x: numOr(a.label?.x, numOr(a.anchor?.x, 0)),
+        y: numOr(a.label?.y, numOr(a.anchor?.y, 0)),
+      },
+      color: typeof a.color === 'string' && a.color ? a.color : '#111827',
+      font_size: Number.isFinite(Number(a.font_size)) ? Number(a.font_size) : 11,
+      show_leader: a.show_leader !== false,
+      layer_type: typeof a.layer_type === 'string' ? a.layer_type : null,
+    }))
+}
+
+function pixelToDataRaw(px, refs, scaleType) {
+  const [r1, r2] = refs
+  if (!r1 || !r2 || r1.px === r2.px) return null
+  const t = (px - r1.px) / (r2.px - r1.px)
+  if (scaleType === 'log') {
+    if (r1.value <= 0 || r2.value <= 0) return null
+    const v = 10 ** (Math.log10(r1.value) + t * (Math.log10(r2.value) - Math.log10(r1.value)))
+    return Number.isFinite(v) ? v : null
+  }
+  const v = r1.value + t * (r2.value - r1.value)
+  return Number.isFinite(v) ? v : null
+}
+
+function midValue(a, b, scaleType) {
+  if (scaleType === 'log' && a > 0 && b > 0) return Math.sqrt(a * b)
+  return (a + b) / 2
+}
+
+function normalizePlotPx(rawPlot, imageWidth, imageHeight, fallback) {
+  const src = rawPlot && typeof rawPlot === 'object' ? rawPlot : null
+  let left = numOr(src?.left, fallback.left)
+  let right = numOr(src?.right, fallback.right)
+  let top = numOr(src?.top, fallback.top)
+  let bottom = numOr(src?.bottom, fallback.bottom)
+  left = Math.max(0, Math.min(imageWidth, left))
+  right = Math.max(0, Math.min(imageWidth, right))
+  top = Math.max(0, Math.min(imageHeight, top))
+  bottom = Math.max(0, Math.min(imageHeight, bottom))
+  if (!(left < right)) { left = fallback.left; right = fallback.right }
+  if (!(top < bottom)) { top = fallback.top; bottom = fallback.bottom }
+  return { left, right, top, bottom }
+}
+
+function parseV2Axis(rawAxis, axisName, plot, fallbackScale = 'log') {
+  if (!rawAxis || typeof rawAxis !== 'object') return null
+  const scaleType = normalizeScaleType(rawAxis.scale_type, fallbackScale)
+  let lower = numOr(rawAxis.lower_value, NaN)
+  let next = numOr(rawAxis.next_value, NaN)
+  const nextPx = numOr(rawAxis.next_px, NaN)
+  if (!Number.isFinite(lower) || !Number.isFinite(next) || !Number.isFinite(nextPx)) return null
+  if (lower === next) return null
+  if (lower > next) {
+    const tmp = lower
+    lower = next
+    next = tmp
+  }
+  if (scaleType === 'log' && (lower <= 0 || next <= 0)) return null
+  if (axisName === 'x') {
+    if (!(nextPx > plot.left && nextPx < plot.right)) return null
+    return {
+      scale_type: scaleType,
+      lower_value: lower,
+      next_value: next,
+      next_px: nextPx,
+      refs: [
+        { px: plot.left, value: lower },
+        { px: nextPx, value: next },
+      ],
+    }
+  }
+  if (!(nextPx > plot.top && nextPx < plot.bottom)) return null
+  return {
+    scale_type: scaleType,
+    lower_value: lower,
+    next_value: next,
+    next_px: nextPx,
+    refs: [
+      { px: nextPx, value: next },
+      { px: plot.bottom, value: lower },
+    ],
+  }
+}
+
+function parseLegacyAxis(rawAxis, isY, fallbackScale = 'log') {
+  if (!rawAxis || typeof rawAxis !== 'object') return null
+  const scaleType = normalizeScaleType(rawAxis.scale_type, fallbackScale)
+  const refsRaw = Array.isArray(rawAxis.refs) ? rawAxis.refs : []
+  const refs = refsRaw
+    .filter(r => r && Number.isFinite(Number(r.px)) && Number.isFinite(Number(r.value)))
+    .map(r => ({ px: Number(r.px), value: Number(r.value) }))
+    .sort((a, b) => a.px - b.px)
+  if (refs.length < 2) return null
+  if (refs[0].px === refs[1].px || refs[0].value === refs[1].value) return null
+  if (scaleType === 'log' && (refs[0].value <= 0 || refs[1].value <= 0)) return null
+  // Ось X растёт слева направо, ось Y — сверху вниз убывает.
+  if (isY) {
+    if (refs[0].value < refs[1].value) {
+      const tmp = refs[0].value
+      refs[0] = { ...refs[0], value: refs[1].value }
+      refs[1] = { ...refs[1], value: tmp }
+    }
+  } else if (refs[0].value > refs[1].value) {
+    const tmp = refs[0].value
+    refs[0] = { ...refs[0], value: refs[1].value }
+    refs[1] = { ...refs[1], value: tmp }
+  }
+  return { scale_type: scaleType, refs: [refs[0], refs[1]] }
+}
+
+export function normalizeCalibration(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const imageWidth = numOr(raw.image_width, 0)
+  const imageHeight = numOr(raw.image_height, 0)
+  if (!(imageWidth > 0 && imageHeight > 0)) return null
+
+  const isV2 = raw.version === 2
+    || (raw.x && typeof raw.x === 'object' && Number.isFinite(Number(raw.x.lower_value)))
+  if (isV2) {
+    const fullFallback = { left: 0, right: imageWidth, top: 0, bottom: imageHeight }
+    const plot_px = normalizePlotPx(raw.plot_px, imageWidth, imageHeight, fullFallback)
+    const x = parseV2Axis(raw.x, 'x', plot_px)
+    const y = parseV2Axis(raw.y, 'y', plot_px)
+    if (!x || !y) return null
+    const xMax = pixelToDataRaw(plot_px.right, x.refs, x.scale_type)
+    const yMax = pixelToDataRaw(plot_px.top, y.refs, y.scale_type)
+    if (!Number.isFinite(xMax) || !Number.isFinite(yMax) || xMax <= x.lower_value || yMax <= y.lower_value) {
+      return null
+    }
+    return {
+      version: 2,
+      image_width: imageWidth,
+      image_height: imageHeight,
+      x,
+      y,
+      plot_px,
+      rotation: numOr(raw.rotation, 0),
+    }
+  }
+
+  // Legacy v1 (две опорные точки): переводим в v2, сохраняя прежнее отображение.
+  const legacyX = parseLegacyAxis(raw.x, false)
+  const legacyY = parseLegacyAxis(raw.y, true)
+  if (!legacyX || !legacyY) return null
+  const refBounds = {
+    left: Math.min(legacyX.refs[0].px, legacyX.refs[1].px),
+    right: Math.max(legacyX.refs[0].px, legacyX.refs[1].px),
+    top: Math.min(legacyY.refs[0].px, legacyY.refs[1].px),
+    bottom: Math.max(legacyY.refs[0].px, legacyY.refs[1].px),
+  }
+  const plot_px = normalizePlotPx(raw.plot_px, imageWidth, imageHeight, refBounds)
+
+  const xLower = pixelToDataRaw(plot_px.left, legacyX.refs, legacyX.scale_type)
+  const xNextPx = (plot_px.left + plot_px.right) / 2
+  const xNext = pixelToDataRaw(xNextPx, legacyX.refs, legacyX.scale_type)
+  const yLower = pixelToDataRaw(plot_px.bottom, legacyY.refs, legacyY.scale_type)
+  const yNextPx = (plot_px.top + plot_px.bottom) / 2
+  const yNext = pixelToDataRaw(yNextPx, legacyY.refs, legacyY.scale_type)
+  if ([xLower, xNext, yLower, yNext].some(v => !Number.isFinite(v))) return null
+  return normalizeCalibration({
+    version: 2,
+    image_width: imageWidth,
+    image_height: imageHeight,
+    plot_px,
+    x: {
+      scale_type: legacyX.scale_type,
+      lower_value: xLower,
+      next_value: xNext,
+      next_px: xNextPx,
+    },
+    y: {
+      scale_type: legacyY.scale_type,
+      lower_value: yLower,
+      next_value: yNext,
+      next_px: yNextPx,
+    },
+    rotation: numOr(raw.rotation, 0),
+  })
+}
+
+export function createDefaultCalibration(imageWidth, imageHeight, axes) {
+  if (!(imageWidth > 0 && imageHeight > 0)) return null
+  const xAxis = axes?.items?.find(a => a.id === axes.primary_x)
+    ?? axes?.items?.find(a => a.orientation === 'bottom' || a.orientation === 'top')
+  const yAxis = axes?.items?.find(a => a.id === axes.primary_y)
+    ?? axes?.items?.find(a => a.orientation === 'left' || a.orientation === 'right')
+  if (!xAxis || !yAxis) return null
+
+  // По умолчанию: внешние линии по краям картинки, третья линия — посередине.
+  const left = 0
+  const right = imageWidth
+  const top = 0
+  const bottom = imageHeight
+  const xNextPx = imageWidth / 2
+  const yNextPx = imageHeight / 2
+  return normalizeCalibration({
+    version: 2,
+    image_width: imageWidth,
+    image_height: imageHeight,
+    plot_px: { left, right, top, bottom },
+    x: {
+      scale_type: xAxis.scale_type,
+      lower_value: xAxis.min,
+      next_value: midValue(xAxis.min, xAxis.max, xAxis.scale_type),
+      next_px: xNextPx,
+    },
+    y: {
+      scale_type: yAxis.scale_type,
+      lower_value: yAxis.min,
+      next_value: midValue(yAxis.min, yAxis.max, yAxis.scale_type),
+      next_px: yNextPx,
+    },
+    rotation: 0,
+  })
+}
+
+export function formatCurveLabel(curve) {
+  if (!curve) return 'Подпись'
+  if (curve.label) return curve.label
+  if (curve.param_value != null) {
+    const value = String(curve.param_value).replace('.', ',')
+    if (curve.curve_type === 'PRESSURE') {
+      return `n=${value} ${curve.param_unit || 'об/мин'}`
+    }
+    if (curve.curve_type === 'EFFICIENCY') {
+      return `η=${value}`
+    }
+    if (curve.curve_type === 'POWER') {
+      return `N=${value} ${curve.param_unit || 'кВт'}`
+    }
+    if (curve.curve_type === 'TIP_SPEED') {
+      return `u=${value} ${curve.param_unit || 'м/с'}`
+    }
+  }
+  return curve.curve_type || 'Подпись'
+}
+
+export function normalizeBackgroundUrl(value) {
+  if (!value) return null
+  const raw = typeof value === 'string'
+    ? value
+    : (typeof value === 'object' && typeof value.url === 'string' ? value.url : null)
+  if (!raw) return null
+  // DRF может вернуть абсолютный URL (http://localhost:8000/media/...) — для
+  // dev-прокси и запросов пикселей удобнее хранить относительный путь.
+  try {
+    const base = typeof window !== 'undefined' && window.location
+      ? window.location.origin
+      : 'http://localhost'
+    const parsed = new URL(raw, base)
+    if (parsed.pathname.startsWith('/media/')) return `${parsed.pathname}${parsed.search}`
+    return raw
+  } catch {
+    return raw
+  }
+}
