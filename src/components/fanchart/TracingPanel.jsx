@@ -1,6 +1,7 @@
 /* eslint-disable react/prop-types */
 import { useRef, useState } from 'react'
 import { dataToImagePixel, imagePixelToLayerData } from '../../pages/fanchart/chartMath'
+import { CURVE_TYPE_ORDER, LAYER_LABELS } from '../../pages/fanchart/chartConfig'
 import { loadImagePixels, traceCurvePoints } from '../../pages/fanchart/imageTracing'
 
 export default function TracingPanel({
@@ -15,6 +16,7 @@ export default function TracingPanel({
   activeCurveId,
   activeCurveLabel,
   activeLayerType = 'PRESSURE',
+  onSelectLayer,
   axes,
   onApplyPoints,
 }) {
@@ -81,8 +83,11 @@ export default function TracingPanel({
   }
 
   const handleApply = () => {
-    if (!preview || preview.length < 2 || !activeCurveId) return
-    onApplyPoints?.(preview, { replace })
+    if (!preview || preview.length < 2) return
+    onApplyPoints?.(preview, {
+      replace,
+      curveType: activeCurveId ? undefined : activeLayerType,
+    })
     setAnchors([])
     setPreview(null)
     setTraceMode(false)
@@ -104,7 +109,7 @@ export default function TracingPanel({
           {!canStart
             ? 'Нужна подложка с калибровкой'
             : !activeCurveId
-              ? 'Выберите кривую для трассировки'
+              ? `Трассировка по подложке (создаст кривую в слое: ${LAYER_LABELS[activeLayerType] ?? activeLayerType})`
               : 'Полуавтоматическая трассировка по подложке (якоря + поиск по линии)'}
         </span>
       </div>
@@ -119,8 +124,23 @@ export default function TracingPanel({
           кликайте по подложке, ставя якоря (начало → промежуточные → конец)
         </span>
         <span className="text-[11px] text-gray-500">якорей: {anchors.length}</span>
-        {activeCurveLabel && (
+        {activeCurveId && activeCurveLabel && (
           <span className="text-[11px] text-gray-500">кривая: {activeCurveLabel}</span>
+        )}
+        {!activeCurveId && (
+          <label className="flex items-center gap-1 text-[11px] text-gray-500">
+            слой новой кривой:
+            <select
+              value={activeLayerType}
+              onChange={e => onSelectLayer?.(e.target.value)}
+              className="text-[11px] rounded border border-gray-200 dark:border-gray-700
+                bg-white dark:bg-neutral-900 text-gray-700 dark:text-gray-200 px-1.5 py-0.5"
+            >
+              {CURVE_TYPE_ORDER.map(type => (
+                <option key={type} value={type}>{LAYER_LABELS[type] ?? type}</option>
+              ))}
+            </select>
+          </label>
         )}
       </div>
       <div className="flex flex-wrap items-center gap-3">
@@ -165,10 +185,16 @@ export default function TracingPanel({
         <button
           type="button"
           onClick={handleApply}
-          disabled={!preview || preview.length < 2 || !activeCurveId}
+          disabled={!preview || preview.length < 2}
+          title={!activeCurveId
+            ? 'Создать новую кривую в активном слое и применить трассировку'
+            : 'Применить трассировку к выбранной кривой'}
           className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg disabled:opacity-50"
         >
-          Применить{preview?.length ? ` (${preview.length} т.)` : ''}
+          {!activeCurveId
+            ? `Применить (создать: ${LAYER_LABELS[activeLayerType] ?? activeLayerType})`
+            : 'Применить'}
+          {preview?.length ? ` (${preview.length} т.)` : ''}
         </button>
         <button
           type="button"

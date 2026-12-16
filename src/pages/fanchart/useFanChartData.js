@@ -25,6 +25,17 @@ function tempId(prefix = 'curve_') {
   return `${prefix}${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
 }
 
+function sortRecentCharts(list) {
+  return [...list].sort((a, b) => {
+    const ta = Date.parse(a.updated_at ?? a.created_at ?? '')
+    const tb = Date.parse(b.updated_at ?? b.created_at ?? '')
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta
+    if (Number.isFinite(tb) && !Number.isFinite(ta)) return 1
+    if (Number.isFinite(ta) && !Number.isFinite(tb)) return -1
+    return (Number(b.id) || 0) - (Number(a.id) || 0)
+  })
+}
+
 function loadImageDimensions(url) {
   return new Promise(resolve => {
     if (!url || typeof Image === 'undefined') { resolve(null); return }
@@ -54,6 +65,8 @@ function loadImageDimensions(url) {
 export default function useFanChartData() {
   const [productId, setProductId] = useState('')
   const [charts, setCharts] = useState([])
+  const [isRecentList, setIsRecentList] = useState(false)
+  const chartsRequestSeq = useRef(0)
   const [selectedChart, setSelectedChart] = useState(null)
   const [chartData, setChartData] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -96,6 +109,22 @@ export default function useFanChartData() {
 
   const [duplicating, setDuplicating] = useState(false)
   const [history, setHistory] = useState({ past: [], future: [] })
+
+  useEffect(() => {
+    const seq = ++chartsRequestSeq.current
+    ;(async () => {
+      try {
+        const res = await selectionApi.fanCharts()
+        if (seq !== chartsRequestSeq.current || !res?.ok) return
+        const data = res.data
+        const list = Array.isArray(data) ? data : (data?.results ?? [])
+        setCharts(sortRecentCharts(list).slice(0, 10))
+        setIsRecentList(true)
+      } catch {
+        // тихий фолбэк: если список не загрузился, остаётся поиск
+      }
+    })()
+  }, [])
 
   useEffect(() => {
     const update = () => {
@@ -257,15 +286,35 @@ export default function useFanChartData() {
   }
 
   const handleSearch = async () => {
+    const query = productId.trim()
+    const seq = ++chartsRequestSeq.current
     setLoading(true)
-    const { ok, data } = await selectionApi.fanCharts(productId.trim())
-    setCharts(ok ? (Array.isArray(data) ? data : data.results ?? []) : [])
+    try {
+      const res = await selectionApi.fanCharts(query)
+      if (seq !== chartsRequestSeq.current) return
+      const ok = res?.ok
+      const data = res?.data
+      const list = ok ? (Array.isArray(data) ? data : data.results ?? []) : []
+      if (query) {
+        setCharts(list)
+        setIsRecentList(false)
+      } else {
+        setCharts(sortRecentCharts(list).slice(0, 10))
+        setIsRecentList(true)
+      }
+    } catch {
+      if (seq === chartsRequestSeq.current) {
+        setCharts([])
+        setIsRecentList(false)
+      }
+    } finally {
+      if (seq === chartsRequestSeq.current) setLoading(false)
+    }
     setSelectedChart(null)
     setChartData(null)
     setActiveCurveId(null)
     resetChartExtras()
     setHistory({ past: [], future: [] })
-    setLoading(false)
   }
 
   const handleSelectChart = async (chart) => {
@@ -489,17 +538,42 @@ export default function useFanChartData() {
     }
   }
 
-  const handleApplyTracePoints = (points, { replace = false } = {}) => {
-    if (!activeCurveId || !points?.length) return
-    const activeCurve = (chartData || []).find(c => String(c.id) === String(activeCurveId))
-    if (activeCurve && layerSettings.layers?.[activeCurve.curve_type]?.locked) return
+  const handleApplyTracePoints = (points, { replace = false, curveType = null } = {}) => {
+    if (!points?.length) return null
+    const activeCurve = activeCurveId != null
+      ? (chartData || []).find(c => String(c.id) === String(activeCurveId))
+      : null
+    const targetType = activeCurve?.curve_type ?? curveType ?? activeLayer
+    if (activeCurve && layerSettings.layers?.[activeCurve.curve_type]?.locked) return null
+    if (!activeCurve && layerSettings.layers?.[targetType]?.locked) return null
     recordHistory()
+    if (!activeCurve) {
+      // Если активная кривая не выбрана — создаём новую в выбранном слое.
+      const id = tempId('curve_')
+      const layerCount = (chartData || []).filter(c => c.curve_type === targetType).length
+      const newCurve = {
+        id,
+        curve_type: targetType,
+        label: `Кривая ${layerCount + 1}`,
+        param_value: null,
+        param_unit: '',
+        interpolation: 'spline',
+        color: null,
+        points: [...points],
+      }
+      setChartData(prev => [...(prev || []), newCurve])
+      setActiveCurveId(id)
+      if (targetType !== activeLayer) setActiveLayer(targetType)
+      setSelectedPoint(null)
+      return id
+    }
     setChartData(prev => (prev || []).map(c => (
       String(c.id) === String(activeCurveId)
         ? { ...c, points: replace ? [...points] : [...(c.points || []), ...points] }
         : c
     )))
     setSelectedPoint(null)
+    return activeCurveId
   }
 
   const handleSelectCurve = (curveId) => {
@@ -770,6 +844,11 @@ export default function useFanChartData() {
     const deferredAnnotations = safeAnnotations.length !== annotations.length
 
     const payload = {
+      product_external_id: chart.product_external_id ?? '',
+      ...(chart.d_ratio != null ? { d_ratio: chart.d_ratio } : {}),
+      ...(chart.temperature != null ? { temperature: chart.temperature } : {}),
+      rpm: chart.rpm ?? null,
+      source_page: chart.source_page ?? null,
       // chart.x_min и т.п. отсутствуют сразу после создания нового графика (там только
       // xDomain/yDomain из CreateChartModal) — падать в них, а не в дефолты, иначе только
       // что сохранённые границы графика молча перезатираются обратно на 0.3/2/60/1000
@@ -909,7 +988,7 @@ export default function useFanChartData() {
 
   return {
     productId, setProductId,
-    charts, setCharts,
+    charts, setCharts, isRecentList,
     selectedChart, setSelectedChart,
     chartData, setChartData,
     loading,
