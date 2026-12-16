@@ -114,12 +114,14 @@ export function createViewScales(axes, innerW, innerH, view) {
       const min = base.invert(v.x0)
       const max = base.invert(v.x0 + w)
       domains[axis.id] = [min, max]
-      scales[axis.id] = buildScale(axis.scale_type, [min, max], [0, innerW])
+      // clamp:false — точки вне видимой области уходят за границы поля
+      // и обрезаются clipPath, а не «прилипают» к краю и не ломают кривые.
+      scales[axis.id] = buildScale(axis.scale_type, [min, max], [0, innerW], { clamp: false })
     } else {
       const topVal = base.invert(v.y0)
       const bottomVal = base.invert(v.y0 + h)
       domains[axis.id] = [bottomVal, topVal]
-      scales[axis.id] = buildScale(axis.scale_type, [bottomVal, topVal], [innerH, 0])
+      scales[axis.id] = buildScale(axis.scale_type, [bottomVal, topVal], [innerH, 0], { clamp: false })
     }
   }
   return { scales, baseScales, domains, view: v }
@@ -301,11 +303,6 @@ export function imagePixelToData(px, py, calibration) {
 }
 
 /**
- * Переводит пиксель подложки в координаты данных слоя layerType.
- * Калибровка задаёт значения первичных осей; доля поля графика переводится
- * в значение соответствующей оси слоя (важно для КПД/мощности со своими осями).
- */
-/**
  * Границы осей, вычисленные из трёхлинейной калибровки:
  * нижняя граница задана значением, верхняя — экстраполяцией по внешней
  * границе поля графика.
@@ -322,6 +319,11 @@ export function getCalibrationAxisValues(calibration) {
   return { xMin, xMax, yMin, yMax }
 }
 
+/**
+ * Переводит пиксель подложки в координаты данных слоя layerType.
+ * Калибровка задаёт значения первичных осей; доля поля графика переводится
+ * в значение соответствующей оси слоя (важно для КПД/мощности со своими осями).
+ */
 export function imagePixelToLayerData(px, py, calibration, axes, layerType = 'PRESSURE') {
   if (!calibration || !axes) return null
   const primary = getPrimaryAxes(axes)

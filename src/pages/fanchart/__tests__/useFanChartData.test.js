@@ -135,7 +135,7 @@ describe('useFanChartData — кривые и выноски', () => {
 
   it('применение трёхлинейной калибровки вычисляет границы осей по нижней границе и шагу', async () => {
     const { result } = renderHook(() => useFanChartData())
-    await act(async () => { await result.current.handleSelectChart(chart1) })
+    await act(async () => { await result.current.handleSelectChart(chart2) })
     act(() => {
       result.current.applyCalibration({
         version: 2, image_width: 100, image_height: 100,
@@ -152,6 +152,36 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(yAxis.max).toBeCloseTo(600)
     expect(xAxis.scale_type).toBe('linear')
     expect(yAxis.scale_type).toBe('linear')
+  })
+
+  it('калибровка на графике с кривыми не затирает границы осей и сохраняет кривые в домене', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => {
+      result.current.applyCalibration({
+        version: 2, image_width: 100, image_height: 100,
+        plot_px: { left: 10, right: 90, top: 10, bottom: 90 },
+        x: { scale_type: 'log', lower_value: 5, next_value: 6, next_px: 30 },
+        y: { scale_type: 'log', lower_value: 400, next_value: 500, next_px: 50 },
+      })
+    })
+    const xAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_x)
+    const yAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_y)
+    expect(xAxis).toMatchObject({ min: 0.3, max: 2, scale_type: 'log' })
+    expect(yAxis).toMatchObject({ min: 60, max: 1000, scale_type: 'log' })
+    expect(result.current.backgroundCalibration).not.toBeNull()
+    expect(result.current.chartData[0].points).toHaveLength(2)
+  })
+
+  it('ширина графика не раздувается legacy scale_ratio сверх области редактора', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    act(() => { result.current.setCharts([chart1]) })
+    await act(async () => {
+      await result.current.handleSelectChart({ ...chart1, scale_ratio: 0.4 })
+    })
+    const available = Math.min(window.innerWidth, 1536) - 48 - 248 - 18
+    expect(result.current.chartWidth).toBeLessThanOrEqual(available)
+    expect(result.current.chartWidth).toBeGreaterThan(0)
   })
 
   it('загружает сохранённые оси/слои/подложку и позволяет дублировать график', async () => {
