@@ -31,6 +31,44 @@ function makeImage(width, height, drawLine) {
   return { width, height, data, originalWidth: width, originalHeight: height }
 }
 
+function makeCanvas(width, height) {
+  const data = new Uint8ClampedArray(width * height * 4)
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = 255
+    data[i + 1] = 255
+    data[i + 2] = 255
+    data[i + 3] = 255
+  }
+  const setPixel = (x, y, rgb) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return
+    const idx = (Math.round(y) * width + Math.round(x)) * 4
+    data[idx] = rgb[0]
+    data[idx + 1] = rgb[1]
+    data[idx + 2] = rgb[2]
+    data[idx + 3] = 255
+  }
+  const drawLine = (x0, y0, x1, y1, rgb, thickness = 1) => {
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))))
+    const half = Math.floor(thickness / 2)
+    for (let i = 0; i <= steps; i++) {
+      const x = x0 + (x1 - x0) * i / steps
+      const y = y0 + (y1 - y0) * i / steps
+      for (let dy = -half; dy <= half; dy++) {
+        for (let dx = -half; dx <= half; dx++) setPixel(x + dx, y + dy, rgb)
+      }
+    }
+  }
+  const drawPath = (points, rgb, thickness = 1) => {
+    for (let i = 0; i < points.length - 1; i++) {
+      drawLine(points[i].x, points[i].y, points[i + 1].x, points[i + 1].y, rgb, thickness)
+    }
+  }
+  return {
+    image: { width, height, data, originalWidth: width, originalHeight: height },
+    drawLine, drawPath, setPixel,
+  }
+}
+
 describe('simplifyPolyline', () => {
   it('убирает промежуточные точки на прямой и оставляет излом', () => {
     const pts = [
@@ -90,6 +128,66 @@ describe('traceCurvePoints', () => {
     const avgY = points.reduce((s, p) => s + p.y, 0) / points.length
     expect(avgY).toBeGreaterThan(4)
     expect(avgY).toBeLessThan(6.5)
+  })
+
+  it('идёт по синей линии, а не по более тёмной серой сетке', () => {
+    const width = 200
+    const height = 140
+    const { image, drawLine, drawPath } = makeCanvas(width, height)
+    const gridColor = [40, 40, 40]
+    for (let x = 20; x < width; x += 20) drawLine(x, 0, x, height - 1, gridColor, 1)
+    for (let y = 20; y < height; y += 20) drawLine(0, y, width - 1, y, gridColor, 1)
+    const curveY = x => 75 + 18 * Math.sin((x - 10) / 180 * Math.PI)
+    const curvePts = []
+    for (let x = 10; x <= 190; x += 2) curvePts.push({ x, y: curveY(x) })
+    drawPath(curvePts, [70, 150, 215], 4)
+
+    const calibration = {
+      version: 1, image_width: width, image_height: height,
+      x: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: width, value: width }] },
+      y: { scale_type: 'linear', refs: [{ px: 0, value: height }, { px: height, value: 0 }] },
+    }
+    const points = traceCurvePoints(
+      image,
+      [{ x: 15, y: curveY(15) }, { x: 185, y: curveY(185) }],
+      calibration,
+      { corridor: 32, sensitivity: 0.8, tolerance: 1.5 },
+    )
+    expect(points.length).toBeGreaterThan(2)
+    for (const p of points) {
+      expect(Math.abs((height - p.y) - curveY(p.x))).toBeLessThan(5)
+    }
+  })
+
+  it('предпочитает толстую серую линию тонкой линии того же цвета', () => {
+    const width = 200
+    const height = 140
+    const { image, drawLine, drawPath } = makeCanvas(width, height)
+    const color = [75, 75, 75]
+    // Хорда — тонкая прямая того же цвета, кратчайший путь между якорями.
+    drawLine(15, 60, 185, 60, color, 1)
+    // Целевая — толстая дуга, чуть длиннее хорды.
+    const arcY = x => 60 + 24 * Math.sin((x - 15) / 170 * Math.PI)
+    const arcPts = []
+    for (let x = 15; x <= 185; x += 2) arcPts.push({ x, y: arcY(x) })
+    drawPath(arcPts, color, 5)
+
+    const calibration = {
+      version: 1, image_width: width, image_height: height,
+      x: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: width, value: width }] },
+      y: { scale_type: 'linear', refs: [{ px: 0, value: height }, { px: height, value: 0 }] },
+    }
+    const points = traceCurvePoints(
+      image,
+      [{ x: 15, y: 60 }, { x: 185, y: 60 }],
+      calibration,
+      { corridor: 40, sensitivity: 0.75, tolerance: 1.5 },
+    )
+    expect(points.length).toBeGreaterThan(2)
+    expect(points.some(p => height - p.y > 76)).toBe(true)
+    for (const p of points) {
+      expect(Math.abs((height - p.y) - arcY(p.x))).toBeLessThan(6)
+    }
   })
 
   it('возвращает пустой список без двух якорей', () => {

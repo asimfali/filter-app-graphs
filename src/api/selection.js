@@ -93,4 +93,34 @@ export const selectionApi = {
         });
         return { ok: res.ok, data: await res.json() };
     },
+
+    async fanChartOcr(imageUrl, region = null) {
+        if (!imageUrl) return { ok: false, data: null };
+        try {
+            let blob;
+            if (String(imageUrl).startsWith('blob:')) {
+                const imgRes = await fetch(imageUrl);
+                if (!imgRes.ok) return { ok: false, data: { error: { code: 'IMAGE_FETCH_FAILED' } } };
+                blob = await imgRes.blob();
+            } else {
+                const imgRes = await apiFetch(imageUrl);
+                if (!imgRes.ok) return { ok: false, data: { error: { code: 'IMAGE_FETCH_FAILED' } } };
+                blob = await imgRes.blob();
+            }
+            const form = new FormData();
+            form.append('image', blob, blob.name || 'background.png');
+            if (Array.isArray(region) && region.length === 4 && region.every(Number.isFinite)) {
+                form.append('region', region.map(v => Math.round(v)).join(','));
+            }
+            const res = await apiFetch(`${BASE}/fan-charts/ocr/`, {
+                method: 'POST',
+                body: form,
+            });
+            let data = null;
+            try { data = await res.json(); } catch { data = null; }
+            return { ok: res.ok, status: res.status, data };
+        } catch (e) {
+            return { ok: false, status: 0, data: { error: { code: 'OCR_REQUEST_FAILED', message: e?.message } } };
+        }
+    },
 };

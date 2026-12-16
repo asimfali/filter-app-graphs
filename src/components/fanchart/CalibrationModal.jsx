@@ -15,6 +15,7 @@ import {
   findNearestVerticalLine,
   loadImagePixels,
 } from '../../pages/fanchart/imageTracing'
+import { selectionApi } from '../../api/selection'
 
 function ValueChip({ color, label, value }) {
   const cls = color === 'green'
@@ -79,8 +80,148 @@ function fmt(value) {
   return String(parseFloat(value.toPrecision(6)))
 }
 
+function parseOcrNumbers(item) {
+  const text = String(item?.text ?? '').replace(/,/g, '.')
+  const tokens = text.match(/-?\d+(?:\.\d+)?/g) || []
+  if (tokens.length > 1) {
+    // Tesseract может вернуть строку из нескольких чисел ("8 9 10").
+    return tokens.map(t => parseFloat(t)).filter(Number.isFinite)
+  }
+  if (item && item.number !== null && item.number !== undefined && Number.isFinite(Number(item.number))) {
+    if (!tokens.length) return [Number(item.number)]
+  }
+  if (!tokens.length) return []
+  const n = parseFloat(tokens[0])
+  return Number.isFinite(n) ? [n] : []
+}
+
+function normalizeOcrBbox(bbox) {
+  if (Array.isArray(bbox) && bbox.length >= 4) {
+    const [x1, y1, x2, y2] = bbox.map(Number)
+    if ([x1, y1, x2, y2].every(Number.isFinite)) {
+      return {
+        x: Math.min(x1, x2),
+        y: Math.min(y1, y2),
+        w: Math.abs(x2 - x1),
+        h: Math.abs(y2 - y1),
+      }
+    }
+  }
+  if (bbox && typeof bbox === 'object') {
+    const x = Number(bbox.x ?? bbox.left)
+    const y = Number(bbox.y ?? bbox.top)
+    const w = Number(bbox.w ?? bbox.width ?? (bbox.x2 != null ? bbox.x2 - x : NaN))
+    const h = Number(bbox.h ?? bbox.height ?? (bbox.y2 != null ? bbox.y2 - y : NaN))
+    if ([x, y, w, h].every(Number.isFinite) && w >= 0 && h >= 0) return { x, y, w, h }
+  }
+  return null
+}
+
+function buildOcrCandidates(items, plot) {
+  if (!plot || !Array.isArray(items) || !items.length) return []
+  const rows = []
+  items.forEach((item, idx) => {
+    const nums = parseOcrNumbers(item)
+    if (!nums.length) return
+    const box = normalizeOcrBbox(item.bbox)
+    if (!box) return
+    const cx = box.x + box.w / 2
+    const cy = box.y + box.h / 2
+    const outside = cx < plot.left || cx > plot.right || cy < plot.top || cy > plot.bottom
+    if (!outside) return
+    // Ближайшая сторона поля: подписи Y — слева/справа, X — снизу/сверху.
+    const side = (cx < plot.left || cx > plot.right) ? 'y' : 'x'
+    nums.forEach((num, ni) => {
+      rows.push({
+        idx: `${idx}-${ni}`,
+        text: String(num),
+        origText: item.text ?? String(num),
+        num, side, box, cx, cy,
+        confidence: Number(item.confidence),
+      })
+    })
+  })
+  rows.sort((a, b) => {
+    if (a.side !== b.side) return a.side === 'x' ? -1 : 1
+    return a.side === 'x' ? a.cx - b.cx : b.cy - a.cy
+  })
+  return rows
+}
+
+function lineDistanceToBox(box, side, coord) {
+  if (side === 'y') {
+    if (coord >= box.y && coord <= box.y + box.h) return 0
+    return Math.min(Math.abs(coord - box.y), Math.abs(coord - (box.y + box.h)))
+  }
+  if (coord >= box.x && coord <= box.x + box.w) return 0
+  return Math.min(Math.abs(coord - box.x), Math.abs(coord - (box.x + box.w)))
+}
+
+function findValueAtLine(candidates, side, coord, plot) {
+  let best = null
+  let bestScore = Infinity
+  for (const c of candidates) {
+    if (c.side !== side) continue
+    const dist = lineDistanceToBox(c.box, side, coord)
+    const tol = Math.max(10, (side === 'y' ? c.box.h : c.box.w) * 1.0)
+    if (dist > tol) continue
+    // Ближайшая к полю строка подписей — основная ось; доп. шкала ниже/левее
+    // получает штраф и выбирается только при отсутствии основной.
+    let perp = 0
+    if (plot) {
+      if (side === 'x') {
+        perp = c.cy >= plot.bottom ? c.cy - plot.bottom
+          : c.cy <= plot.top ? plot.top - c.cy : 0
+      } else {
+        perp = c.cx >= plot.right ? c.cx - plot.right
+          : c.cx <= plot.left ? plot.left - c.cx : 0
+      }
+    }
+    const score = dist + perp * 0.35
+    if (score < bestScore || (score === bestScore && (c.confidence || 0) > (best?.confidence || 0))) {
+      best = c
+      bestScore = score
+    }
+  }
+  return best ? best.num : null
+}
+
+function matchCalibrationLines(cal, candidates) {
+  if (!cal || !candidates.length) return { xLower: null, xNext: null, yLower: null, yNext: null }
+  const plot = cal.plot_px
+  return {
+    xLower: findValueAtLine(candidates, 'x', plot.left, plot),
+    xNext: findValueAtLine(candidates, 'x', cal.x.next_px, plot),
+    yLower: findValueAtLine(candidates, 'y', plot.bottom, plot),
+    yNext: findValueAtLine(candidates, 'y', cal.y.next_px, plot),
+  }
+}
+
+function applyMatchedValues(cal, matched) {
+  if (!cal || !matched) return cal
+  let changed = false
+  const x = { ...cal.x }
+  const y = { ...cal.y }
+  if (matched.xLower != null) { x.lower_value = matched.xLower; changed = true }
+  if (matched.xNext != null) { x.next_value = matched.xNext; changed = true }
+  if (matched.yLower != null) { y.lower_value = matched.yLower; changed = true }
+  if (matched.yNext != null) { y.next_value = matched.yNext; changed = true }
+  return changed ? { ...cal, x, y } : cal
+}
+
+function describeMatched(matched) {
+  const parts = []
+  if (matched.xLower != null) parts.push(`X нижн=${matched.xLower}`)
+  if (matched.xNext != null) parts.push(`X след=${matched.xNext}`)
+  if (matched.yLower != null) parts.push(`Y нижн=${matched.yLower}`)
+  if (matched.yNext != null) parts.push(`Y след=${matched.yNext}`)
+  return parts.join(', ')
+}
+
 export default function CalibrationModal({ imageUrl, calibration, axes, onApply, onClose }) {
   const [cal, setCal] = useState(() => withDerivedRefs(normalizeCalibration(calibration)))
+  const calRef = useRef(null)
+  useEffect(() => { calRef.current = cal }, [cal])
   const [dims, setDims] = useState({
     w: calibration?.image_width || 0,
     h: calibration?.image_height || 0,
@@ -89,6 +230,12 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
   const [snapEnabled, setSnapEnabled] = useState(true)
   const [imagePixels, setImagePixels] = useState(null)
   const [pixelsLoading, setPixelsLoading] = useState(false)
+  const [ocrLoading, setOcrLoading] = useState(false)
+  const [ocrItems, setOcrItems] = useState([])
+  const [ocrError, setOcrError] = useState(null)
+  const [ocrRegionMode, setOcrRegionMode] = useState(false)
+  const [ocrRegion, setOcrRegion] = useState(null)
+  const [ocrAutoInfo, setOcrAutoInfo] = useState(null)
   const [zoom, setZoom] = useState(1)
   const [baseSize, setBaseSize] = useState({ w: 0, h: 0 })
   const viewportRef = useRef(null)
@@ -110,8 +257,61 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     return () => { cancelled = true }
   }, [imageUrl])
 
+  useEffect(() => {
+    setOcrItems([])
+    setOcrError(null)
+    setOcrRegion(null)
+    setOcrRegionMode(false)
+    setOcrAutoInfo(null)
+  }, [imageUrl])
+
   const naturalW = dims.w || cal?.image_width || 0
   const naturalH = dims.h || cal?.image_height || 0
+
+  const runOcr = async (region = null) => {
+    if (!imageUrl || ocrLoading) return
+    setOcrLoading(true)
+    setOcrError(null)
+    try {
+      const res = await selectionApi.fanChartOcr(imageUrl, region)
+      if (!res?.ok) {
+        const code = res?.data?.error?.code || res?.data?.code
+        if (code === 'OCR_UNAVAILABLE' || res?.status === 404 || res?.status === 503) {
+          setOcrError('OCR на сервере недоступен (нужен tesseract-ocr + tesseract-ocr-rus). Обратитесь к администратору деплоя.')
+        } else if (code === 'INVALID_IMAGE') {
+          setOcrError('Сервер не принял изображение для OCR (PNG/JPEG/WebP).')
+        } else {
+          setOcrError(res?.data?.error?.message || 'Не удалось распознать подложку')
+        }
+        setOcrItems([])
+        return
+      }
+      const payload = res.data?.data ?? res.data
+      const items = Array.isArray(payload?.items) ? payload.items : []
+      setOcrItems(items)
+      setOcrAutoInfo(null)
+      if (!items.length) {
+        setOcrError(region
+          ? 'В выделенной области не удалось распознать текст — попробуйте рамку побольше'
+          : 'На изображении не найден текст')
+      } else {
+        // Автопоиск: значения, чьи подписи пересекаются с линиями калибровки.
+        const current = calRef.current || cal
+        if (current) {
+          const cans = buildOcrCandidates(items, current.plot_px)
+          const matched = matchCalibrationLines(current, cans)
+          const next = applyMatchedValues(current, matched)
+          if (next !== current) setCal(withDerivedRefs(next))
+          const desc = describeMatched(matched)
+          if (desc) setOcrAutoInfo(desc)
+        }
+      }
+    } catch (e) {
+      setOcrError(e?.message || 'Ошибка запроса OCR')
+    } finally {
+      setOcrLoading(false)
+    }
+  }
 
   useEffect(() => {
     if (!(naturalW > 0 && naturalH > 0)) return
@@ -264,6 +464,72 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     return warnings
   }, [cal, imagePixels, naturalW, naturalH])
 
+  const ocrCandidates = useMemo(() => (
+    cal ? buildOcrCandidates(ocrItems, cal.plot_px) : []
+  ), [cal, ocrItems])
+
+  const ocrX = ocrCandidates.filter(c => c.side === 'x')
+  const ocrY = ocrCandidates.filter(c => c.side === 'y')
+
+  const ocrAllLabels = useMemo(() => (
+    ocrItems
+      .map(item => String(item?.text ?? '').trim())
+      .filter(Boolean)
+  ), [ocrItems])
+
+  const clampPx = (v, min, max) => Math.max(min, Math.min(max, v))
+
+  const startOcrRegionSelect = (e) => {
+    if (!ocrRegionMode || e.button !== 0 || !naturalW || !naturalH) return
+    e.preventDefault()
+    e.stopPropagation()
+    const svg = e.currentTarget.ownerSVGElement
+    if (!svg) return
+    const rect = svg.getBoundingClientRect()
+    if (!(rect.width > 0 && rect.height > 0)) return
+    const toImage = (ev) => ({
+      x: clampPx(((ev.clientX - rect.left) / rect.width) * naturalW, 0, naturalW),
+      y: clampPx(((ev.clientY - rect.top) / rect.height) * naturalH, 0, naturalH),
+    })
+    const start = toImage(e)
+    let moved = false
+    const move = (ev) => {
+      const p = toImage(ev)
+      if (Math.abs(p.x - start.x) > 3 || Math.abs(p.y - start.y) > 3) moved = true
+      setOcrRegion({
+        x1: Math.min(start.x, p.x), y1: Math.min(start.y, p.y),
+        x2: Math.max(start.x, p.x), y2: Math.max(start.y, p.y),
+      })
+    }
+    const up = (ev) => {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', up)
+      const p = toImage(ev)
+      let box
+      if (!moved || Math.abs(p.x - start.x) < 8 || Math.abs(p.y - start.y) < 8) {
+        // Короткий клик — берём окрестность вокруг подписи.
+        const halfW = Math.max(36, naturalW * 0.075)
+        const halfH = Math.max(16, naturalH * 0.028)
+        box = [
+          clampPx(start.x - halfW, 0, naturalW),
+          clampPx(start.y - halfH, 0, naturalH),
+          clampPx(start.x + halfW, 0, naturalW),
+          clampPx(start.y + halfH, 0, naturalH),
+        ]
+      } else {
+        box = [
+          Math.min(start.x, p.x), Math.min(start.y, p.y),
+          Math.max(start.x, p.x), Math.max(start.y, p.y),
+        ]
+      }
+      setOcrRegion({ x1: box[0], y1: box[1], x2: box[2], y2: box[3] })
+      setOcrRegionMode(false)
+      runOcr(box)
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+  }
+
   const setCalWithRefs = (updater) => {
     setCal(prev => (prev ? withDerivedRefs(updater(prev)) : prev))
   }
@@ -318,6 +584,33 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     })
   }
 
+  const applyOcrAtLine = (kind) => {
+    if (!ocrItems.length) return
+    const fieldMap = {
+      'x-left': ['x', 'lower_value'],
+      'x-next': ['x', 'next_value'],
+      'y-bottom': ['y', 'lower_value'],
+      'y-next': ['y', 'next_value'],
+    }
+    const target = fieldMap[kind]
+    if (!target) return
+    const prev = calRef.current
+    if (!prev) return
+    const cands = buildOcrCandidates(ocrItems, prev.plot_px)
+    const side = target[0]
+    const coord = side === 'x'
+      ? (kind === 'x-left' ? prev.plot_px.left : prev.x.next_px)
+      : (kind === 'y-bottom' ? prev.plot_px.bottom : prev.y.next_px)
+    const value = findValueAtLine(cands, side, coord, prev.plot_px)
+    if (value == null) return
+    const next = {
+      ...prev,
+      [side]: { ...prev[side], [target[1]]: value },
+    }
+    setOcrAutoInfo(`${side.toUpperCase()} ${kind.endsWith('next') ? 'след' : 'нижн'}=${value}`)
+    setCal(withDerivedRefs(next))
+  }
+
   const beginDrag = (kind, e) => {
     if (e.button !== 0) return
     e.preventDefault()
@@ -347,6 +640,7 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     const onMouseUp = () => {
       window.removeEventListener('mousemove', onMouseMove)
       window.removeEventListener('mouseup', onMouseUp)
+      applyOcrAtLine(kind)
     }
     window.addEventListener('mousemove', onMouseMove)
     window.addEventListener('mouseup', onMouseUp)
@@ -490,6 +784,130 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
           </div>
         </div>
 
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => runOcr(null)}
+              disabled={ocrLoading || !imageUrl}
+              className="text-xs px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700
+                text-white disabled:opacity-50 transition-colors"
+              title="Распознать все подписи и числа на подложке"
+            >
+              {ocrLoading ? 'Распознавание…' : 'Распознать всё (OCR)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOcrError(null)
+                setOcrRegion(null)
+                setOcrRegionMode(v => !v)
+              }}
+              disabled={ocrLoading || !imageUrl}
+              className={`text-xs px-3 py-1.5 rounded-lg border transition-colors disabled:opacity-50
+                ${ocrRegionMode
+                  ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300'
+                  : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:border-amber-400'}`}
+              title="Выделить рамкой или кликнуть одну подпись — OCR распознает только её"
+            >
+              {ocrRegionMode ? 'Отменить выделение' : 'OCR по области'}
+            </button>
+            <span className="text-[11px] text-gray-400">
+              {ocrRegionMode
+                ? 'Кликните по подписи или обведите её рамкой на подложке'
+                : 'Нажмите на распознанное число, чтобы подставить его в поле X/Y'}
+            </span>
+          </div>
+          {ocrAutoInfo && (
+            <div className="text-[11px] text-emerald-700 dark:text-emerald-300">
+              По линиям калибровки автоматически подставлено: {ocrAutoInfo}. Проверьте и при необходимости поправьте.
+            </div>
+          )}
+          {ocrError && (
+            <div className="text-xs text-amber-700 dark:text-amber-300
+              bg-amber-50 dark:bg-amber-900/20 border border-amber-300 dark:border-amber-700
+              rounded px-3 py-2">
+              {ocrError}
+            </div>
+          )}
+          {ocrCandidates.length > 0 && (
+            <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-2 space-y-2">
+              <div className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                Числа у осей ({ocrCandidates.length})
+              </div>
+              {ocrX.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 w-20 shrink-0">
+                    X (снизу/сверху)
+                  </span>
+                  {ocrX.map(c => (
+                    <div key={`ocr-x-${c.idx}`}
+                      className="inline-flex items-center gap-1 rounded border border-gray-200 dark:border-gray-700
+                        bg-white dark:bg-neutral-800 px-1.5 py-1 text-[11px]">
+                      <span className="font-medium text-gray-700 dark:text-gray-200 tabular-nums"
+                        title={`Распознано: «${c.origText}»`}>
+                        {c.text}
+                      </span>
+                      <button type="button"
+                        onClick={() => setAxisValue('x', 'lower_value', c.num)}
+                        className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100"
+                        title={`В X: нижняя граница = ${c.num}`}
+                      >X↓</button>
+                      <button type="button"
+                        onClick={() => setAxisValue('x', 'next_value', c.num)}
+                        className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100"
+                        title={`В X: следующее значение = ${c.num}`}
+                      >X→</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {ocrY.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-blue-700 dark:text-blue-300 w-20 shrink-0">
+                    Y (слева/справа)
+                  </span>
+                  {ocrY.map(c => (
+                    <div key={`ocr-y-${c.idx}`}
+                      className="inline-flex items-center gap-1 rounded border border-gray-200 dark:border-gray-700
+                        bg-white dark:bg-neutral-800 px-1.5 py-1 text-[11px]">
+                      <span className="font-medium text-gray-700 dark:text-gray-200 tabular-nums"
+                        title={`Распознано: «${c.origText}»`}>
+                        {c.text}
+                      </span>
+                      <button type="button"
+                        onClick={() => setAxisValue('y', 'lower_value', c.num)}
+                        className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 hover:bg-blue-100"
+                        title={`В Y: нижняя граница = ${c.num}`}
+                      >Y↓</button>
+                      <button type="button"
+                        onClick={() => setAxisValue('y', 'next_value', c.num)}
+                        className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 hover:bg-blue-100"
+                        title={`В Y: следующее значение = ${c.num}`}
+                      >Y→</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {ocrAllLabels.length > 0 && (
+            <details className="text-[11px] text-gray-500 dark:text-gray-400">
+              <summary className="cursor-pointer select-none">
+                Все распознанные подписи ({ocrAllLabels.length})
+              </summary>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {ocrAllLabels.map((text, i) => (
+                  <span key={`ocr-text-${i}`}
+                    className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-neutral-800 text-gray-600 dark:text-gray-300">
+                    {text}
+                  </span>
+                ))}
+              </div>
+            </details>
+          )}
+        </div>
+
         {gridWarnings.length > 0 && (
           <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20
                           border border-amber-300 dark:border-amber-700 rounded px-3 py-2 space-y-0.5">
@@ -524,6 +942,22 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
                   viewBox={`0 0 ${naturalW} ${naturalH}`}
                   preserveAspectRatio="none"
                 >
+                  {/* Распознанные OCR области */}
+                  {ocrItems.map((item, i) => {
+                    const box = normalizeOcrBbox(item?.bbox)
+                    if (!box) return null
+                    return (
+                      <rect key={`ocr-box-${i}`}
+                        x={box.x} y={box.y} width={box.w} height={box.h}
+                        fill="rgba(245,158,11,0.08)"
+                        stroke="#f59e0b"
+                        strokeWidth={Math.max(0.6, strokeW * 0.7)}
+                        strokeDasharray="3 2"
+                        pointerEvents="none"
+                      />
+                    )
+                  })}
+
                   {/* Предпросмотр сетки осей */}
                   {previewTicks.x.map(t => (
                     <line key={`gx-${t.v}`} x1={t.px} y1={cal.plot_px.top} x2={t.px} y2={cal.plot_px.bottom}
@@ -565,6 +999,29 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
                       />
                     </g>
                   ))}
+
+                  {ocrRegion && (
+                    <rect
+                      x={ocrRegion.x1} y={ocrRegion.y1}
+                      width={Math.max(0, ocrRegion.x2 - ocrRegion.x1)}
+                      height={Math.max(0, ocrRegion.y2 - ocrRegion.y1)}
+                      fill="rgba(245,158,11,0.16)" stroke="#d97706"
+                      strokeWidth={Math.max(0.8, strokeW)}
+                      strokeDasharray="5 3" pointerEvents="none"
+                    />
+                  )}
+
+                  {ocrRegionMode && (
+                    <rect
+                      x={0} y={0} width={naturalW} height={naturalH}
+                      fill="rgba(245,158,11,0.05)"
+                      stroke="#f59e0b" strokeWidth={Math.max(1, strokeW)}
+                      strokeDasharray="6 4"
+                      pointerEvents="all"
+                      style={{ cursor: 'crosshair' }}
+                      onMouseDown={startOcrRegionSelect}
+                    />
+                  )}
                 </svg>
               )}
             </div>

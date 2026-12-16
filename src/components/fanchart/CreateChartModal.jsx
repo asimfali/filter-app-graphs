@@ -1,9 +1,11 @@
+/* eslint-disable react/prop-types */
 import { useState } from 'react'
 import Modal from '../common/Modal'
 import Field from './Field'
 
 export default function CreateChartModal({ productExternalId, onCreated, onClose }) {
   const [form, setForm] = useState({
+    productExternalId: productExternalId ?? '',
     d_ratio: '1.0',
     temperature: '20',
     source_page: '',
@@ -17,7 +19,7 @@ export default function CreateChartModal({ productExternalId, onCreated, onClose
   const handleCreate = () => {
     const chart = {
       id: `new_${Date.now()}`,
-      product_external_id: productExternalId,
+      product_external_id: form.productExternalId.trim(),
       d_ratio: parseFloat(form.d_ratio),
       temperature: parseFloat(form.temperature),
       source_page: form.source_page ? parseInt(form.source_page) : null,
@@ -35,6 +37,8 @@ export default function CreateChartModal({ productExternalId, onCreated, onClose
         {/* Условия */}
         <div className="space-y-3">
           <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">Условия</div>
+          <Field label="Название / External ID изделия" value={form.productExternalId}
+            onChange={v => set('productExternalId', v)} placeholder="напр. ВЦ 4-70-2,5" />
           <div className="grid grid-cols-2 gap-3">
             <Field label="D/Dном" value={form.d_ratio} onChange={v => set('d_ratio', v)}
               placeholder="0.9" />

@@ -43,6 +43,21 @@ beforeEach(() => {
 })
 
 describe('useFanChartData — кривые и выноски', () => {
+  it('при открытии показывает последние 10 сохранённых графиков', async () => {
+    const list = Array.from({ length: 12 }, (_, i) => ({
+      ...chart1,
+      id: i + 1,
+      updated_at: new Date(Date.UTC(2026, 0, i + 1)).toISOString(),
+    })).reverse()
+    selectionApi.fanCharts.mockResolvedValueOnce(ok({ success: true, results: list }))
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await Promise.resolve() })
+    expect(selectionApi.fanCharts).toHaveBeenCalledWith()
+    expect(result.current.charts).toHaveLength(10)
+    expect(result.current.charts.map(c => c.id)).toEqual([12, 11, 10, 9, 8, 7, 6, 5, 4, 3])
+    expect(result.current.isRecentList).toBe(true)
+  })
+
   it('копирует кривую с выноской между графиками и вставляет с новым id', async () => {
     const { result } = renderHook(() => useFanChartData())
     await act(async () => { await result.current.handleSelectChart(chart1) })
@@ -119,6 +134,9 @@ describe('useFanChartData — кривые и выноски', () => {
 
     expect(selectionApi.fanChartSave).toHaveBeenCalledTimes(2)
     const firstPayload = selectionApi.fanChartSave.mock.calls[0][1]
+    expect(firstPayload.product_external_id).toBe(chart1.product_external_id)
+    expect(firstPayload.d_ratio).toBe(chart1.d_ratio)
+    expect(firstPayload.temperature).toBe(chart1.temperature)
     expect(firstPayload.axes.items.length).toBeGreaterThanOrEqual(2)
     expect(firstPayload.layer_settings.layers.PRESSURE).toBeTruthy()
     expect(firstPayload.background_calibration).toEqual({})
@@ -171,6 +189,38 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(yAxis).toMatchObject({ min: 60, max: 1000, scale_type: 'log' })
     expect(result.current.backgroundCalibration).not.toBeNull()
     expect(result.current.chartData[0].points).toHaveLength(2)
+  })
+
+  it('трассировка без выбранной кривой создаёт новую кривую в активном слое', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart2) })
+    act(() => { result.current.setActiveLayer('EFFICIENCY') })
+    const pts = [{ x: 1, y: 2 }, { x: 2, y: 3 }]
+    let createdId
+    act(() => { createdId = result.current.handleApplyTracePoints(pts) })
+    expect(createdId).toBeTruthy()
+    expect(result.current.chartData).toHaveLength(1)
+    expect(result.current.chartData[0]).toMatchObject({
+      curve_type: 'EFFICIENCY',
+      points: pts,
+    })
+    expect(String(result.current.activeCurveId)).toBe(String(createdId))
+    expect(result.current.activeLayer).toBe('EFFICIENCY')
+  })
+
+  it('трассировка без выбранной кривой создаёт кривую в переданном слое, даже если активен другой', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart2) })
+    act(() => { result.current.setActiveLayer('PRESSURE') })
+    const pts = [{ x: 1, y: 2 }, { x: 2, y: 3 }]
+    let createdId
+    act(() => {
+      createdId = result.current.handleApplyTracePoints(pts, { curveType: 'POWER' })
+    })
+    expect(result.current.chartData).toHaveLength(1)
+    expect(result.current.chartData[0].curve_type).toBe('POWER')
+    expect(String(result.current.activeCurveId)).toBe(String(createdId))
+    expect(result.current.activeLayer).toBe('POWER')
   })
 
   it('ширина графика не раздувается legacy scale_ratio сверх области редактора', async () => {

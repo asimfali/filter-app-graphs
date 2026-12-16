@@ -14,11 +14,13 @@ import BackgroundPanel from '../../components/fanchart/BackgroundPanel'
 import TracingPanel from '../../components/fanchart/TracingPanel'
 import PointInspector from '../../components/fanchart/PointInspector'
 import DuplicateChartModal from '../../components/fanchart/DuplicateChartModal'
+import ChartInfoModal from '../../components/fanchart/ChartInfoModal'
 import { selectionApi } from '../../api/selection'
 import { getPrimaryAxes } from './chartMath'
 
 export default function FanChartEditorPanel({ editor }) {
   const [showDuplicate, setShowDuplicate] = useState(false)
+  const [showChartInfo, setShowChartInfo] = useState(false)
   const [snapEnabled, setSnapEnabled] = useState(false)
 
   const selectedCurve = editor.selectedPoint
@@ -136,6 +138,7 @@ export default function FanChartEditorPanel({ editor }) {
             activeCurveId={editor.activeCurveId}
             activeCurveLabel={activeCurve?.label}
             activeLayerType={activeCurve?.curve_type ?? editor.activeLayer}
+            onSelectLayer={editor.setActiveLayer}
             axes={editor.axes}
             onApplyPoints={editor.handleApplyTracePoints}
           />
@@ -148,7 +151,7 @@ export default function FanChartEditorPanel({ editor }) {
           <div className="w-56 shrink-0 flex flex-col" style={{ maxHeight: 'calc(100vh - 200px)' }}>
             <div className="text-xs font-medium text-gray-500 dark:text-gray-400
                 uppercase tracking-wide px-1 mb-2 shrink-0">
-              Графики ({editor.charts.length})
+              {editor.isRecentList ? 'Последние графики' : 'Графики'} ({editor.charts.length})
             </div>
             <div className="flex-1 overflow-y-auto space-y-2 pr-1">
               {editor.charts.map(chart => (
@@ -190,8 +193,16 @@ export default function FanChartEditorPanel({ editor }) {
             {/* Тулбар */}
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="text-sm text-gray-600 dark:text-gray-400">
+                {editor.selectedChart?.product_external_id && (
+                  <span className="mr-2 font-medium text-gray-800 dark:text-gray-200">
+                    {editor.selectedChart.product_external_id}
+                  </span>
+                )}
                 D = {editor.selectedChart?.d_ratio} D<sub>ном</sub>,
                 t = {editor.selectedChart?.temperature}°C
+                {editor.selectedChart?.rpm != null && (
+                  <span className="ml-2">n = {editor.selectedChart.rpm} об/мин</span>
+                )}
                 {editor.scaleType === 'log' && (
                   <span className="ml-2 text-xs text-gray-400">(лог. шкала)</span>
                 )}
@@ -283,6 +294,15 @@ export default function FanChartEditorPanel({ editor }) {
                     </button>
                   ))}
                   <button
+                    type="button"
+                    onClick={() => setShowChartInfo(true)}
+                    className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
+                      text-gray-500 dark:text-gray-400 hover:border-blue-400 transition-colors"
+                    title="Название графика и параметры (D/Dном, температура, обороты, страница)"
+                  >
+                    ✎ Параметры
+                  </button>
+                  <button
                     onClick={() => editor.setShowAxisSettings(v => !v)}
                     className={`text-xs px-3 py-1.5 rounded-lg border transition-colors
     ${editor.showAxisSettings
@@ -328,6 +348,7 @@ export default function FanChartEditorPanel({ editor }) {
                 onDuplicateCurve={editor.handleDuplicateCurve}
                 onDeleteCurve={editor.handleDeleteCurve}
                 onAddCurve={() => editor.setShowAddCurve(true)}
+                onSelectLayer={editor.setActiveLayer}
               />
               <AnnotationsPanel
                 annotations={editor.annotations}
@@ -446,6 +467,18 @@ export default function FanChartEditorPanel({ editor }) {
           defaultCurveType={editor.activeLayer}
           onAdd={editor.handleCurveAdded}
           onClose={() => editor.setShowAddCurve(false)}
+        />
+      )}
+      {showChartInfo && editor.selectedChart && (
+        <ChartInfoModal
+          chart={editor.selectedChart}
+          onSave={(patch) => {
+            editor.setSelectedChart(prev => (prev ? { ...prev, ...patch } : prev))
+            editor.setCharts(prev => prev.map(c => (
+              String(c.id) === String(editor.selectedChart.id) ? { ...c, ...patch } : c
+            )))
+          }}
+          onClose={() => setShowChartInfo(false)}
         />
       )}
       {showDuplicate && editor.selectedChart && (

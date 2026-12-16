@@ -15,6 +15,154 @@ function luminanceAt(imageData, x, y) {
   return 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]
 }
 
+function rgbSat(r, g, b) {
+  const mx = Math.max(r, g, b)
+  const mn = Math.min(r, g, b)
+  return mx > 0 ? (mx - mn) / mx : 0
+}
+
+function median(values) {
+  if (!values.length) return 0
+  const sorted = [...values].sort((a, b) => a - b)
+  return sorted[Math.floor(sorted.length / 2)]
+}
+
+function colorSim(r, g, b, profile) {
+  if (!profile) return 0
+  const dr = r - profile.r
+  const dg = g - profile.g
+  const db = b - profile.b
+  const dist = Math.sqrt((dr * dr + dg * dg + db * db) / 3)
+  let sim = Math.exp(-((dist / profile.sigma) ** 2))
+  if (profile.sat > 0.12) {
+    const s = rgbSat(r, g, b)
+    const ratio = Math.min(1, s / profile.sat)
+    if (s < profile.sat * 0.35) sim *= 0.12
+    else sim *= 0.25 + 0.75 * ratio
+  }
+  return sim
+}
+
+/**
+ * Оценивает цвет и толщину линии по окрестности якорей.
+ * Цвет нужен, чтобы не уходить на серую сетку/другие линии, толщина —
+ * чтобы отличать толстую кривую от тонкой сетки того же цвета.
+ */
+function estimateTargetProfile(imageData, anchors, sensitivity = 0.75) {
+  const { width, height, data } = imageData
+  const radius = 6
+  const samples = []
+  for (const anchor of anchors) {
+    const cx = Math.round(anchor.x)
+    const cy = Math.round(anchor.y)
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (dx * dx + dy * dy > radius * radius) continue
+        const x = cx + dx
+        const y = cy + dy
+        if (x < 0 || y < 0 || x >= width || y >= height) continue
+        const idx = (y * width + x) * 4
+        if (data[idx + 3] < 64) continue
+        const r = data[idx]
+        const g = data[idx + 1]
+        const b = data[idx + 2]
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b
+        if (lum >= 242) continue
+        samples.push({ r, g, b, lum, sat: rgbSat(r, g, b) })
+      }
+    }
+  }
+  if (!samples.length) return null
+
+  const colored = samples.filter(s => s.sat > 0.14)
+  let pool
+  if (colored.length >= Math.max(3, samples.length * 0.12)) {
+    const satP85 = [...colored].map(s => s.sat).sort((a, b) => a - b)[Math.floor(colored.length * 0.85)]
+    pool = colored.filter(s => s.sat >= satP85 * 0.65)
+    if (pool.length < 3) pool = colored
+  } else {
+    // Серую/чёрную линию ищем как самый частый цветовой кластер вокруг якорей:
+    // он соответствует толстой линии, а не тонкой сетке/тексту.
+    const buckets = new Map()
+    for (const s of samples) {
+      const key = `${s.r >> 5},${s.g >> 5},${s.b >> 5}`
+      let bucket = buckets.get(key)
+      if (!bucket) {
+        bucket = { key, count: 0, r: 0, g: 0, b: 0 }
+        buckets.set(key, bucket)
+      }
+      bucket.count++
+      bucket.r += s.r
+      bucket.g += s.g
+      bucket.b += s.b
+    }
+    let best = null
+    for (const bucket of buckets.values()) {
+      if (!best || bucket.count > best.count) best = bucket
+    }
+    pool = samples.filter(s => `${s.r >> 5},${s.g >> 5},${s.b >> 5}` === best.key)
+  }
+
+  const r = median(pool.map(s => s.r))
+  const g = median(pool.map(s => s.g))
+  const b = median(pool.map(s => s.b))
+  const sat = rgbSat(r, g, b)
+  const sigma = 22 + 58 * Math.max(0.05, Math.min(1, sensitivity))
+  const profile = { r, g, b, sat, sigma, patchRadius: 2 }
+
+  // Оценка толщины: доля «своих» пикселей в диске вокруг якоря
+  // примерно равна width / (2R) для полосы, проходящей через диск.
+  const R = 8
+  const widths = []
+  for (const anchor of anchors) {
+    const cx = Math.round(anchor.x)
+    const cy = Math.round(anchor.y)
+    let own = 0
+    for (let dy = -R; dy <= R; dy++) {
+      for (let dx = -R; dx <= R; dx++) {
+        if (dx * dx + dy * dy > R * R) continue
+        const x = cx + dx
+        const y = cy + dy
+        if (x < 0 || y < 0 || x >= width || y >= height) continue
+        const idx = (y * width + x) * 4
+        if (data[idx + 3] < 64) continue
+        if (colorSim(data[idx], data[idx + 1], data[idx + 2], profile) >= 0.45) own++
+      }
+    }
+    widths.push(own / (2 * R))
+  }
+  const widthEst = Math.max(1, Math.min(10, median(widths)))
+  profile.width = widthEst
+  profile.patchRadius = Math.max(1, Math.min(4, Math.round(widthEst / 2 + 0.75)))
+  return profile
+}
+
+function patchColorScore(imageData, sx, sy, radius, profile) {
+  const { width, height, data } = imageData
+  const cx = Math.round(sx)
+  const cy = Math.round(sy)
+  let best = 0
+  let sum = 0
+  let count = 0
+  const r2 = radius * radius
+  for (let dy = -radius; dy <= radius; dy++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      const d2 = dx * dx + dy * dy
+      if (d2 > r2) continue
+      const x = cx + dx
+      const y = cy + dy
+      count++
+      if (x < 0 || y < 0 || x >= width || y >= height) continue
+      const idx = (y * width + x) * 4
+      if (data[idx + 3] < 32) continue
+      const sim = colorSim(data[idx], data[idx + 1], data[idx + 2], profile)
+      if (sim > best) best = sim
+      sum += sim
+    }
+  }
+  return { best, mean: count > 0 ? sum / count : 0 }
+}
+
 class MinHeap {
   constructor() {
     this.items = []
@@ -70,6 +218,7 @@ function traceSegment(imageData, start, end, options = {}) {
   const {
     corridor = 14,
     sensitivity = 0.75,
+    profile = null,
   } = options
   const { width, height } = imageData
   const step = Math.max(1, Math.ceil(Math.max(width, height) / 800))
@@ -108,6 +257,19 @@ function traceSegment(imageData, start, end, options = {}) {
       costReady[li] = 1
       costCache[li] = Infinity
       return Infinity
+    }
+    if (profile) {
+      const { best, mean } = patchColorScore(imageData, sx, sy, profile.patchRadius, profile)
+      // Цвет даёт основной вес, средняя заполненность окна отличает
+      // толстую линию от тонкой сетки/края. Чувствительность расширяет/сужает
+      // допуск к отклонению цвета (уже учтена в profile.sigma).
+      const strength = 0.65 * best + 0.35 * mean
+      // Базовая цена 0.5 — не ниже эвристики A* (0.5 на клетку пути),
+      // иначе эвристика становится недопустимой и поиск срезает по прямой.
+      const cost = 0.5 + Math.pow(1 - strength, 1.6) * (80 / Math.max(0.05, Math.min(1, sensitivity)))
+      costReady[li] = 1
+      costCache[li] = cost
+      return cost
     }
     const lum = luminanceAt(imageData, sx, sy)
     const darkness = (255 - lum) / 255
@@ -309,9 +471,15 @@ export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, opti
   const anchors = anchorsOriginalPx.map(a => ({ x: a.x * scaleX, y: a.y * scaleY }))
 
   const { tolerance = 2, pixelToData: mapPixel, ...segOptions } = options
+  const profile = estimateTargetProfile(
+    imageData, anchors, segOptions.sensitivity ?? 0.75,
+  )
   const fullPath = []
   for (let i = 0; i < anchors.length - 1; i++) {
-    const seg = traceSegment(imageData, anchors[i], anchors[i + 1], segOptions)
+    const seg = traceSegment(imageData, anchors[i], anchors[i + 1], {
+      ...segOptions,
+      profile,
+    })
     if (i > 0 && seg.length) seg.shift()
     fullPath.push(...seg)
   }

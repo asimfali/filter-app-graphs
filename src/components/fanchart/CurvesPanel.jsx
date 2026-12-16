@@ -1,5 +1,5 @@
 /* eslint-disable react/prop-types */
-import { LAYER_LABELS } from '../../pages/fanchart/chartConfig'
+import { CURVE_TYPE_ORDER, LAYER_LABELS } from '../../pages/fanchart/chartConfig'
 
 export default function CurvesPanel({
   curves = [],
@@ -14,6 +14,7 @@ export default function CurvesPanel({
   onDuplicateCurve,
   onDeleteCurve,
   onAddCurve,
+  onSelectLayer,
 }) {
   const layerCurves = curves.filter(c => c.curve_type === activeLayer)
   const activeCurve = curves.find(c => String(c.id) === String(activeCurveId))
@@ -114,6 +115,20 @@ export default function CurvesPanel({
               placeholder="Метка кривой"
               className="text-xs bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1 flex-1 min-w-24 text-gray-700 dark:text-gray-300"
             />
+            <select
+              value={activeCurve.curve_type || 'PRESSURE'}
+              onChange={e => {
+                onCurveUpdate?.(activeCurve.id, { curve_type: e.target.value })
+                onSelectLayer?.(e.target.value)
+              }}
+              disabled={layerLocked}
+              title="Слой / тип кривой"
+              className="text-[11px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-1 text-gray-600 dark:text-gray-300"
+            >
+              {CURVE_TYPE_ORDER.map(type => (
+                <option key={type} value={type}>{LAYER_LABELS[type] ?? type}</option>
+              ))}
+            </select>
             <select
               value={activeCurve.interpolation || 'spline'}
               onChange={e => onCurveUpdate?.(activeCurve.id, { interpolation: e.target.value })}
