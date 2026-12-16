@@ -17,11 +17,85 @@ import DuplicateChartModal from '../../components/fanchart/DuplicateChartModal'
 import ChartInfoModal from '../../components/fanchart/ChartInfoModal'
 import { selectionApi } from '../../api/selection'
 import { getPrimaryAxes } from './chartMath'
+import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
 
 export default function FanChartEditorPanel({ editor }) {
   const [showDuplicate, setShowDuplicate] = useState(false)
   const [showChartInfo, setShowChartInfo] = useState(false)
   const [snapEnabled, setSnapEnabled] = useState(false)
+  const [labelPickMode, setLabelPickMode] = useState(false)
+  const [labelPickLoading, setLabelPickLoading] = useState(false)
+  const [labelPickError, setLabelPickError] = useState(null)
+  const [, setOcrCacheVersion] = useState(0)
+  const cachedOcrItems = editor.backgroundImage ? getCachedOcr(editor.backgroundImage) : []
+
+  const handlePickOcrAt = async ({ px, py }) => {
+    if (!editor.backgroundImage || editor.activeCurveId == null || labelPickLoading) return
+    const cal = editor.backgroundCalibration
+    const natW = cal?.image_width ?? 0
+    const natH = cal?.image_height ?? 0
+    if (!(natW > 0 && natH > 0)) {
+      setLabelPickError('Нет размеров подложки для OCR')
+      return
+    }
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+    const halfW = Math.max(36, natW * 0.075)
+    const halfH = Math.max(16, natH * 0.028)
+    const region = [
+      Math.round(clamp(px - halfW, 0, natW)),
+      Math.round(clamp(py - halfH, 0, natH)),
+      Math.round(clamp(px + halfW, 0, natW)),
+      Math.round(clamp(py + halfH, 0, natH)),
+    ]
+    if (!(region[2] > region[0] && region[3] > region[1])) return
+    setLabelPickLoading(true)
+    setLabelPickError(null)
+    try {
+      const res = await selectionApi.fanChartOcr(editor.backgroundImage, region)
+      if (!res?.ok) {
+        const code = res?.data?.error?.code || res?.data?.code
+        if (code === 'OCR_UNAVAILABLE' || res?.status === 503) {
+          setLabelPickError('OCR на сервере недоступен')
+        } else if (res?.status === 404) {
+          setLabelPickError('На этом бэкенде ещё нет OCR-эндпоинта')
+        } else {
+          setLabelPickError(res?.data?.error?.message || 'Не удалось распознать область')
+        }
+        return
+      }
+      const payload = res.data?.data ?? res.data
+      const items = Array.isArray(payload?.items) ? payload.items : []
+      if (!items.length) {
+        setLabelPickError('Подпись здесь не распознана — кликните точнее по тексту')
+        return
+      }
+      const existing = getCachedOcr(editor.backgroundImage)
+      const merged = mergeOcrItems(existing, items)
+      setCachedOcr(editor.backgroundImage, merged)
+      setOcrCacheVersion(v => v + 1)
+      const sorted = [...items].sort((a, b) => {
+        const ay = Number(a?.bbox?.[1]) || 0
+        const by = Number(b?.bbox?.[1]) || 0
+        if (Math.abs(ay - by) > 5) return ay - by
+        return (Number(a?.bbox?.[0]) || 0) - (Number(b?.bbox?.[0]) || 0)
+      })
+      const text = sorted
+        .map(item => String(item?.text ?? '').trim())
+        .filter(Boolean)
+        .join(' ')
+        .trim()
+      if (!text) {
+        setLabelPickError('Подпись здесь не распознана — кликните точнее по тексту')
+        return
+      }
+      editor.handleCurveUpdate(editor.activeCurveId, { label: text })
+      setLabelPickMode(false)
+    } catch (e) {
+      setLabelPickError(e?.message || 'Ошибка OCR')
+    } finally {
+      setLabelPickLoading(false)
+    }
+  }
 
   const selectedCurve = editor.selectedPoint
     ? (editor.chartData || []).find(c => String(c.id) === String(editor.selectedPoint.curveId))
@@ -111,49 +185,16 @@ export default function FanChartEditorPanel({ editor }) {
         </button>
       </div>
 
-      {editor.selectedChart && editor.mode === 'edit' && (
-        <div className="space-y-2">
-          <BackgroundPanel
-            image={editor.backgroundImage}
-            calibration={editor.backgroundCalibration}
-            uploading={editor.backgroundUploading}
-            show={editor.showBackground}
-            setShow={editor.setShowBackground}
-            opacity={editor.backgroundOpacity}
-            setOpacity={editor.setBackgroundOpacity}
-            axes={editor.axes}
-            onUpload={editor.handleBackgroundUpload}
-            onDelete={editor.handleBackgroundDelete}
-            onCalibrationApply={editor.applyCalibration}
-          />
-          <TracingPanel
-            image={editor.backgroundImage}
-            calibration={editor.backgroundCalibration}
-            traceMode={editor.traceMode}
-            setTraceMode={editor.setTraceMode}
-            anchors={editor.traceAnchors}
-            setAnchors={editor.setTraceAnchors}
-            preview={editor.tracePreview}
-            setPreview={editor.setTracePreview}
-            activeCurveId={editor.activeCurveId}
-            activeCurveLabel={activeCurve?.label}
-            activeLayerType={activeCurve?.curve_type ?? editor.activeLayer}
-            onSelectLayer={editor.setActiveLayer}
-            axes={editor.axes}
-            onApplyPoints={editor.handleApplyTracePoints}
-          />
-        </div>
-      )}
-
-      <div ref={editor.containerRef} className="flex gap-6 items-start">
+      <div ref={editor.containerRef}
+        className="mt-3 flex gap-4 items-start h-[calc(100vh-230px)] min-h-[560px]">
         {/* Список графиков */}
         {editor.charts.length > 0 && (
-          <div className="w-56 shrink-0 flex flex-col" style={{ maxHeight: 'calc(100vh - 200px)' }}>
+          <div className="w-56 shrink-0 flex flex-col h-full min-h-0">
             <div className="text-xs font-medium text-gray-500 dark:text-gray-400
                 uppercase tracking-wide px-1 mb-2 shrink-0">
               {editor.isRecentList ? 'Последние графики' : 'Графики'} ({editor.charts.length})
             </div>
-            <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
               {editor.charts.map(chart => (
                 <button key={chart.id} onClick={() => editor.handleSelectChart(chart)}
                   className={`w-full text-left px-4 py-3 rounded-lg border transition-colors
@@ -187,270 +228,352 @@ export default function FanChartEditorPanel({ editor }) {
           </div>
         )}
 
-        {/* Область графика */}
-        {editor.chartData !== null && (
-          <div className="flex-1 space-y-4 min-w-0">
-            {/* Тулбар */}
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <div className="text-sm text-gray-600 dark:text-gray-400">
-                {editor.selectedChart?.product_external_id && (
-                  <span className="mr-2 font-medium text-gray-800 dark:text-gray-200">
-                    {editor.selectedChart.product_external_id}
-                  </span>
+        {editor.chartData !== null && editor.selectedChart && (
+          <>
+            {/* Sidebar управления */}
+            <aside className="w-[360px] xl:w-[380px] shrink-0 h-full min-h-0 flex flex-col
+              rounded-xl border border-gray-200 dark:border-gray-700
+              bg-gray-50/70 dark:bg-neutral-950/40 overflow-hidden">
+              {selectedPointData && selectedCurve && editor.selectedPoint && !selectedLayerLocked && (
+                <div className="shrink-0 border-b border-gray-200 dark:border-gray-700 p-2">
+                  <PointInspector
+                    point={selectedPointData}
+                    pointIndex={editor.selectedPoint.pointIndex}
+                    curveLabel={selectedCurve.label}
+                    onUpdate={(patch) => editor.handleUpdatePoint(
+                      editor.selectedPoint.curveId,
+                      editor.selectedPoint.pointIndex,
+                      patch,
+                    )}
+                    onDelete={() => editor.handleDeletePoint(
+                      editor.selectedPoint.curveId,
+                      editor.selectedPoint.pointIndex,
+                    )}
+                    onClose={() => editor.setSelectedPoint(null)}
+                  />
+                </div>
+              )}
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
+                {editor.showAxisSettings && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                      Оси графика
+                    </div>
+                    <AxisSettingsPanel
+                      chart={editor.selectedChart}
+                      axes={editor.axes}
+                      layerSettings={editor.layerSettings}
+                      onApply={handleAxisApply}
+                      onApplyAll={handleAxisApplyAll}
+                    />
+                  </div>
                 )}
-                D = {editor.selectedChart?.d_ratio} D<sub>ном</sub>,
-                t = {editor.selectedChart?.temperature}°C
-                {editor.selectedChart?.rpm != null && (
-                  <span className="ml-2">n = {editor.selectedChart.rpm} об/мин</span>
+
+                {editor.mode === 'edit' && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                      Трассировка
+                    </div>
+                    <BackgroundPanel
+                      image={editor.backgroundImage}
+                      calibration={editor.backgroundCalibration}
+                      uploading={editor.backgroundUploading}
+                      show={editor.showBackground}
+                      setShow={editor.setShowBackground}
+                      opacity={editor.backgroundOpacity}
+                      setOpacity={editor.setBackgroundOpacity}
+                      axes={editor.axes}
+                      onUpload={editor.handleBackgroundUpload}
+                      onDelete={editor.handleBackgroundDelete}
+                      onCalibrationApply={editor.applyCalibration}
+                    />
+                    <TracingPanel
+                      image={editor.backgroundImage}
+                      calibration={editor.backgroundCalibration}
+                      traceMode={editor.traceMode}
+                      setTraceMode={editor.setTraceMode}
+                      anchors={editor.traceAnchors}
+                      setAnchors={editor.setTraceAnchors}
+                      preview={editor.tracePreview}
+                      setPreview={editor.setTracePreview}
+                      activeCurveId={editor.activeCurveId}
+                      activeCurveLabel={activeCurve?.label}
+                      activeLayerType={activeCurve?.curve_type ?? editor.activeLayer}
+                      onSelectLayer={editor.handleSelectLayer}
+                      axes={editor.axes}
+                      onApplyPoints={editor.handleApplyTracePoints}
+                      onFinish={() => {
+                        editor.setActiveCurveId(null)
+                        editor.setSelectedPoint(null)
+                      }}
+                    />
+                  </div>
                 )}
-                {editor.scaleType === 'log' && (
-                  <span className="ml-2 text-xs text-gray-400">(лог. шкала)</span>
-                )}
+
+                <div className="space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                    Слои и кривые
+                  </div>
+                  <LayersPanel
+                    layerSettings={editor.layerSettings}
+                    activeLayer={editor.activeLayer}
+                    onSelectLayer={editor.handleSelectLayer}
+                    onChange={(next) => editor.setLayerSettings(next)}
+                    curves={editor.chartData || []}
+                  />
+                  <CurvesPanel
+                    curves={editor.chartData || []}
+                    activeLayer={editor.activeLayer}
+                    activeCurveId={editor.activeCurveId}
+                    layerSettings={editor.layerSettings}
+                    clipboard={editor.curveClipboard}
+                    onSelectCurve={editor.handleSelectCurve}
+                    onCurveUpdate={editor.handleCurveUpdate}
+                    onCopyCurve={editor.handleCopyCurve}
+                    onPasteCurve={editor.pasteCurveFromClipboard}
+                    onDuplicateCurve={editor.handleDuplicateCurve}
+                    onDeleteCurve={editor.handleDeleteCurve}
+                    onAddCurve={() => editor.setShowAddCurve(true)}
+                    onSelectLayer={editor.handleSelectLayer}
+                    backgroundImage={editor.backgroundImage}
+                    labelPickActive={labelPickMode}
+                    labelPickLoading={labelPickLoading}
+                    labelPickError={labelPickError}
+                    onToggleLabelPick={(next) => {
+                      setLabelPickError(null)
+                      setLabelPickMode(Boolean(next))
+                    }}
+                  />
+                  <NetworkCurvePanel
+                    xDomain={editor.xDomain}
+                    chartId={editor.selectedChart?.id}
+                    onNetworkCurve={editor.setNetworkCurve}
+                    onOperatingPoint={editor.setOperatingPoint}
+                    scaleType={primaryScaleType}
+                    xLabel={editor.selectedChart?.x_label ?? 'Q, тыс.м³/ч'}
+                    yLabel={editor.selectedChart?.y_label ?? 'Pv, Па'}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                    Выноски{editor.annotations.length ? ` (${editor.annotations.length})` : ''}
+                  </div>
+                  <AnnotationsPanel
+                    annotations={editor.annotations}
+                    curves={editor.chartData || []}
+                    onAdd={() => editor.addAnnotation()}
+                    onUpdate={editor.updateAnnotation}
+                    onDelete={editor.deleteAnnotation}
+                  />
+                </div>
               </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                {editor.mode === 'edit' && (
-                  <button onClick={() => editor.setShowAddCurve(true)}
-                    className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white
+            </aside>
+
+            {/* Основное окно графика */}
+            <section className="flex-1 min-w-0 min-h-0 flex flex-col gap-2">
+              <div className="shrink-0 flex items-center justify-between flex-wrap gap-2">
+                <div className="text-sm text-gray-600 dark:text-gray-400">
+                  {editor.selectedChart?.product_external_id && (
+                    <span className="mr-2 font-medium text-gray-800 dark:text-gray-200">
+                      {editor.selectedChart.product_external_id}
+                    </span>
+                  )}
+                  D = {editor.selectedChart?.d_ratio} D<sub>ном</sub>,
+                  t = {editor.selectedChart?.temperature}°C
+                  {editor.selectedChart?.rpm != null && (
+                    <span className="ml-2">n = {editor.selectedChart.rpm} об/мин</span>
+                  )}
+                  {editor.scaleType === 'log' && (
+                    <span className="ml-2 text-xs text-gray-400">(лог. шкала)</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {editor.mode === 'edit' && (
+                    <button onClick={() => editor.setShowAddCurve(true)}
+                      className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white
                            px-3 py-1.5 rounded-lg transition-colors">
-                    + Кривая
-                  </button>
-                )}
-                {editor.mode === 'edit' && (
-                  <button
-                    onClick={() => editor.setShowSaveConfirm(true)}
-                    disabled={editor.saving}
-                    className={`text-xs px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50
+                      + Кривая
+                    </button>
+                  )}
+                  {editor.mode === 'edit' && (
+                    <button
+                      onClick={() => editor.setShowSaveConfirm(true)}
+                      disabled={editor.saving}
+                      className={`text-xs px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50
       ${editor.saveStatus === 'ok'
-                        ? 'bg-emerald-600 text-white'
-                        : editor.saveStatus === 'error'
-                          ? 'bg-red-600 text-white'
-                          : 'bg-blue-600 hover:bg-blue-700 text-white'
-                      }`}
-                  >
-                    {editor.saving ? 'Сохранение...' : editor.saveStatus === 'ok' ? '✓ Сохранено' : 'Сохранить'}
-                  </button>
-                )}
-                {editor.mode === 'edit' && editor.selectedChart?.id
-                  && !String(editor.selectedChart.id).startsWith('new_') && (
-                  <button
-                    onClick={() => setShowDuplicate(true)}
-                    disabled={editor.duplicating}
-                    className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
+                          ? 'bg-emerald-600 text-white'
+                          : editor.saveStatus === 'error'
+                            ? 'bg-red-600 text-white'
+                            : 'bg-blue-600 hover:bg-blue-700 text-white'
+                        }`}
+                    >
+                      {editor.saving ? 'Сохранение...' : editor.saveStatus === 'ok' ? '✓ Сохранено' : 'Сохранить'}
+                    </button>
+                  )}
+                  {editor.mode === 'edit' && editor.selectedChart?.id
+                    && !String(editor.selectedChart.id).startsWith('new_') && (
+                    <button
+                      onClick={() => setShowDuplicate(true)}
+                      disabled={editor.duplicating}
+                      className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
                       text-gray-600 dark:text-gray-300 hover:border-blue-400 disabled:opacity-50"
-                    title="Сохранить как копию графика (со всеми кривыми, подложкой, осями и выносками)"
-                  >
-                    Сохранить как копию
-                  </button>
-                )}
-                {editor.mode === 'edit' && editor.activeCurveId && (
-                  <div className="flex gap-1 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-lg">
-                    {[['move', '✥ Двигать'], ['add', '+ Точка'], ['pan', '✋ Сдвиг']].map(([val, label]) => (
-                      <button key={val} onClick={() => editor.setEditTool(val)}
-                        className={`px-3 py-1 rounded text-xs transition-colors
+                      title="Сохранить как копию графика (со всеми кривыми, подложкой, осями и выносками)"
+                    >
+                      Сохранить как копию
+                    </button>
+                  )}
+                  {editor.mode === 'edit' && editor.activeCurveId && (
+                    <div className="flex gap-1 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-lg">
+                      {[['move', '✥ Двигать'], ['add', '+ Точка'], ['pan', '✋ Сдвиг']].map(([val, label]) => (
+                        <button key={val} onClick={() => editor.setEditTool(val)}
+                          className={`px-3 py-1 rounded text-xs transition-colors
       ${editor.editTool === val
+                              ? 'bg-white dark:bg-neutral-900 text-gray-900 dark:text-white shadow-sm font-medium'
+                              : 'text-gray-500 dark:text-gray-400 hover:text-gray-800'
+                            }`}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {editor.mode === 'edit' && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={editor.undo}
+                        disabled={!editor.canUndo}
+                        title="Отменить (undo)"
+                        className="px-2 py-1.5 text-xs rounded border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 disabled:opacity-40"
+                      >↶</button>
+                      <button
+                        type="button"
+                        onClick={editor.redo}
+                        disabled={!editor.canRedo}
+                        title="Повторить (redo)"
+                        className="px-2 py-1.5 text-xs rounded border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 disabled:opacity-40"
+                      >↷</button>
+                      <label className="flex items-center gap-1 text-[11px] text-gray-500 px-1">
+                        <input
+                          type="checkbox"
+                          checked={snapEnabled}
+                          onChange={e => setSnapEnabled(e.target.checked)}
+                        />
+                        привязка
+                      </label>
+                    </div>
+                  )}
+                  <div className="flex gap-1 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-lg">
+                    {['view', 'edit'].map(m => (
+                      <button key={m} onClick={() => editor.setMode(m)}
+                        className={`px-3 py-1 rounded text-xs transition-colors
+                    ${editor.mode === m
                             ? 'bg-white dark:bg-neutral-900 text-gray-900 dark:text-white shadow-sm font-medium'
                             : 'text-gray-500 dark:text-gray-400 hover:text-gray-800'
                           }`}>
-                        {label}
+                        {m === 'view' ? 'Просмотр' : 'Редактор'}
                       </button>
                     ))}
-                  </div>
-                )}
-                {editor.mode === 'edit' && (
-                  <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={editor.undo}
-                      disabled={!editor.canUndo}
-                      title="Отменить (undo)"
-                      className="px-2 py-1.5 text-xs rounded border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 disabled:opacity-40"
-                    >↶</button>
-                    <button
-                      type="button"
-                      onClick={editor.redo}
-                      disabled={!editor.canRedo}
-                      title="Повторить (redo)"
-                      className="px-2 py-1.5 text-xs rounded border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 disabled:opacity-40"
-                    >↷</button>
-                    <label className="flex items-center gap-1 text-[11px] text-gray-500 px-1">
-                      <input
-                        type="checkbox"
-                        checked={snapEnabled}
-                        onChange={e => setSnapEnabled(e.target.checked)}
-                      />
-                      привязка
-                    </label>
-                  </div>
-                )}
-                <div className="flex gap-1 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-lg">
-                  {['view', 'edit'].map(m => (
-                    <button key={m} onClick={() => editor.setMode(m)}
-                      className={`px-3 py-1 rounded text-xs transition-colors
-                    ${editor.mode === m
-                          ? 'bg-white dark:bg-neutral-900 text-gray-900 dark:text-white shadow-sm font-medium'
-                          : 'text-gray-500 dark:text-gray-400 hover:text-gray-800'
-                        }`}>
-                      {m === 'view' ? 'Просмотр' : 'Редактор'}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => setShowChartInfo(true)}
-                    className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
+                      onClick={() => setShowChartInfo(true)}
+                      className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
                       text-gray-500 dark:text-gray-400 hover:border-blue-400 transition-colors"
-                    title="Название графика и параметры (D/Dном, температура, обороты, страница)"
-                  >
-                    ✎ Параметры
-                  </button>
-                  <button
-                    onClick={() => editor.setShowAxisSettings(v => !v)}
-                    className={`text-xs px-3 py-1.5 rounded-lg border transition-colors
+                      title="Название графика и параметры (D/Dном, температура, обороты, страница)"
+                    >
+                      ✎ Параметры
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => editor.setShowAxisSettings(v => !v)}
+                      className={`text-xs px-3 py-1.5 rounded-lg border transition-colors
     ${editor.showAxisSettings
-                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
-                        : 'border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400'
-                      }`}
-                  >
-                    ⚙ Оси
-                  </button>
+                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
+                          : 'border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400'
+                        }`}
+                    >
+                      ⚙ Оси
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            {editor.showAxisSettings && editor.selectedChart && (
-              <AxisSettingsPanel
-                chart={editor.selectedChart}
-                axes={editor.axes}
-                layerSettings={editor.layerSettings}
-                onApply={handleAxisApply}
-                onApplyAll={handleAxisApplyAll}
-              />
-            )}
-
-            {/* Слои, кривые, выноски */}
-            <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
-              <LayersPanel
-                layerSettings={editor.layerSettings}
-                activeLayer={editor.activeLayer}
-                onSelectLayer={editor.setActiveLayer}
-                onChange={(next) => editor.setLayerSettings(next)}
-                curves={editor.chartData || []}
-              />
-              <CurvesPanel
-                curves={editor.chartData || []}
-                activeLayer={editor.activeLayer}
-                activeCurveId={editor.activeCurveId}
-                layerSettings={editor.layerSettings}
-                clipboard={editor.curveClipboard}
-                onSelectCurve={editor.handleSelectCurve}
-                onCurveUpdate={editor.handleCurveUpdate}
-                onCopyCurve={editor.handleCopyCurve}
-                onPasteCurve={editor.pasteCurveFromClipboard}
-                onDuplicateCurve={editor.handleDuplicateCurve}
-                onDeleteCurve={editor.handleDeleteCurve}
-                onAddCurve={() => editor.setShowAddCurve(true)}
-                onSelectLayer={editor.setActiveLayer}
-              />
-              <AnnotationsPanel
-                annotations={editor.annotations}
-                curves={editor.chartData || []}
-                onAdd={() => editor.addAnnotation()}
-                onUpdate={editor.updateAnnotation}
-                onDelete={editor.deleteAnnotation}
-              />
-            </div>
-
-            {selectedPointData && selectedCurve && editor.selectedPoint && !selectedLayerLocked && (
-              <PointInspector
-                point={selectedPointData}
-                pointIndex={editor.selectedPoint.pointIndex}
-                curveLabel={selectedCurve.label}
-                onUpdate={(patch) => editor.handleUpdatePoint(
-                  editor.selectedPoint.curveId,
-                  editor.selectedPoint.pointIndex,
-                  patch,
-                )}
-                onDelete={() => editor.handleDeletePoint(
-                  editor.selectedPoint.curveId,
-                  editor.selectedPoint.pointIndex,
-                )}
-                onClose={() => editor.setSelectedPoint(null)}
-              />
-            )}
-
-            <div ref={editor.chartBoxRef} style={{ height: editor.chartHeight, minHeight: 400, overflow: 'hidden' }}>
-              <FanChartEditor
-                width={editor.chartWidth}
-                height={editor.chartHeight}
-                curves={editor.allCurves}
-                editable={editor.mode === 'edit'}
-                xDomain={editor.xDomain}
-                yDomain={editor.yDomain}
-                scaleType={editor.scaleType}
-                onChange={editor.handleCurvesChange}
-                activeCurveId={editor.mode === 'edit' ? editor.activeCurveId : null}
-                editTool={editor.mode === 'edit' ? editor.editTool : 'move'}
-                onAddPoint={editor.handleAddPoint}
-                onInsertPoint={editor.mode === 'edit' ? editor.handleInsertPoint : null}
-                operatingPoint={editor.operatingPoint}
-                xLabel={editor.selectedChart?.x_label ?? 'Q, тыс.м³/ч'}
-                yLabel={editor.selectedChart?.y_label ?? 'Pv, Па'}
-                axes={editor.axes}
-                layerSettings={editor.layerSettings}
-                activeLayer={editor.activeLayer}
-                annotations={editor.annotations}
-                onUpdateAnnotation={(id, patch) => editor.updateAnnotation(id, patch, { record: false })}
-                onBeforeEdit={editor.recordHistory}
-                snapEnabled={snapEnabled}
-                selectedPoint={editor.mode === 'edit' ? editor.selectedPoint : null}
-                onSelectPoint={editor.mode === 'edit' ? editor.handleSelectPoint : null}
-                backgroundImage={editor.backgroundImage}
-                backgroundCalibration={editor.backgroundCalibration}
-                backgroundVisible={editor.mode === 'edit' && editor.showBackground}
-                backgroundOpacity={editor.backgroundOpacity}
-                traceMode={editor.mode === 'edit' && editor.traceMode}
-                traceAnchors={editor.traceAnchors}
-                tracePreview={editor.tracePreview}
-                onTraceClick={(pt) => editor.setTraceAnchors(prev => [...prev, pt])}
-                chartKey={editor.selectedChart?.id}
-              />
-            </div>
-
-            {editor.chartData !== null && (
-              <NetworkCurvePanel
-                xDomain={editor.xDomain}
-                chartId={editor.selectedChart?.id}
-                onNetworkCurve={editor.setNetworkCurve}
-                onOperatingPoint={editor.setOperatingPoint}
-                scaleType={primaryScaleType}
-                xLabel={editor.selectedChart?.x_label ?? 'Q, тыс.м³/ч'}
-                yLabel={editor.selectedChart?.y_label ?? 'Pv, Па'}
-                xScaleFactor={editor.selectedChart?.x_scale_factor ?? 1.0}
-                yScaleFactor={editor.selectedChart?.y_scale_factor ?? 1.0}
-              />
-            )}
-
-            {editor.showSaveConfirm && (
-              <ConfirmModal
-                message="Сохранить изменения графика? Это перезапишет все кривые и точки. А также подписи"
-                danger={false}
-                onConfirm={() => {
-                  editor.setShowSaveConfirm(false)
-                  editor.handleSave()
-                }}
-                onCancel={() => editor.setShowSaveConfirm(false)}
-              />
-            )}
-
-            {editor.chartData.length > 0 && <FanChartLegend curves={editor.chartData} />}
-
-            {/* Подсказка если кривых нет */}
-            {editor.chartData.length === 0 && editor.mode === 'edit' && (
-              <div className="text-center py-8 text-sm text-gray-400 border-2 border-dashed
-                          border-gray-200 dark:border-gray-700 rounded-xl">
-                График пустой — добавьте первую кривую
+              <div ref={editor.chartBoxRef}
+                className="min-h-0 overflow-hidden"
+                style={{ height: editor.chartHeight, minHeight: 400 }}>
+                <FanChartEditor
+                  width={editor.chartWidth}
+                  height={editor.chartHeight}
+                  curves={editor.allCurves}
+                  editable={editor.mode === 'edit'}
+                  xDomain={editor.xDomain}
+                  yDomain={editor.yDomain}
+                  scaleType={editor.scaleType}
+                  onChange={editor.handleCurvesChange}
+                  activeCurveId={editor.mode === 'edit' ? editor.activeCurveId : null}
+                  editTool={editor.mode === 'edit' ? editor.editTool : 'move'}
+                  onAddPoint={editor.handleAddPoint}
+                  onInsertPoint={editor.mode === 'edit' ? editor.handleInsertPoint : null}
+                  operatingPoint={editor.operatingPoint}
+                  xLabel={editor.selectedChart?.x_label ?? 'Q, тыс.м³/ч'}
+                  yLabel={editor.selectedChart?.y_label ?? 'Pv, Па'}
+                  axes={editor.axes}
+                  layerSettings={editor.layerSettings}
+                  activeLayer={editor.activeLayer}
+                  annotations={editor.annotations}
+                  onUpdateAnnotation={(id, patch) => editor.updateAnnotation(id, patch, { record: false })}
+                  onBeforeEdit={editor.recordHistory}
+                  onDuplicateCurve={editor.handleDuplicateCurve}
+                  onCurveTranslated={editor.handleCurveTranslated}
+                  onDeletePoint={editor.handleDeletePoint}
+                  snapEnabled={snapEnabled}
+                  selectedPoint={editor.mode === 'edit' ? editor.selectedPoint : null}
+                  onSelectPoint={editor.mode === 'edit' ? editor.handleSelectPoint : null}
+                  backgroundImage={editor.backgroundImage}
+                  backgroundCalibration={editor.backgroundCalibration}
+                  backgroundVisible={editor.mode === 'edit' && editor.showBackground}
+                  backgroundOpacity={editor.backgroundOpacity}
+                  traceMode={editor.mode === 'edit' && editor.traceMode}
+                  traceAnchors={editor.traceAnchors}
+                  tracePreview={editor.tracePreview}
+                  onTraceClick={(pt) => editor.setTraceAnchors(prev => [...prev, pt])}
+                  ocrItems={cachedOcrItems}
+                  ocrPickMode={labelPickMode}
+                  onPickOcrText={(text) => {
+                    if (editor.activeCurveId != null && text) {
+                      editor.handleCurveUpdate(editor.activeCurveId, { label: text })
+                    }
+                    setLabelPickMode(false)
+                  }}
+                  onPickOcrAt={handlePickOcrAt}
+                  chartKey={editor.selectedChart?.id}
+                />
               </div>
-            )}
-          </div>
+
+              {editor.showSaveConfirm && (
+                <ConfirmModal
+                  message="Сохранить изменения графика? Это перезапишет все кривые и точки. А также подписи"
+                  danger={false}
+                  onConfirm={() => {
+                    editor.setShowSaveConfirm(false)
+                    editor.handleSave()
+                  }}
+                  onCancel={() => editor.setShowSaveConfirm(false)}
+                />
+              )}
+
+              <div className="shrink-0 flex flex-wrap items-center gap-x-4 gap-y-1">
+                {editor.chartData.length > 0 && <FanChartLegend curves={editor.chartData} />}
+                {editor.chartData.length === 0 && editor.mode === 'edit' && (
+                  <div className="w-full text-center py-3 text-xs text-gray-400 border border-dashed
+                              border-gray-200 dark:border-gray-700 rounded-xl">
+                    График пустой — добавьте первую кривую
+                  </div>
+                )}
+              </div>
+            </section>
+          </>
         )}
       </div>
 

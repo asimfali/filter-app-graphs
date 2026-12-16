@@ -44,10 +44,7 @@ export default function FanChartPage() {
   }
 
   return (
-    <div className={activeTab === 'combined'
-      ? "px-6 space-y-6"
-      : "max-w-screen-2xl mx-auto px-6 space-y-6"
-    }>
+    <div className="px-6 space-y-6 w-full">
       <div>
         <h1 className="text-xl font-semibold text-gray-900 dark:text-white">
           Аэродинамические характеристики

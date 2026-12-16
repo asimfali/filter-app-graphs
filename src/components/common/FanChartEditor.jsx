@@ -106,6 +106,13 @@ export default function FanChartEditor({
   traceAnchors = [],
   tracePreview = null,
   onTraceClick = null,
+  ocrItems = [],
+  ocrPickMode = false,
+  onPickOcrText = null,
+  onPickOcrAt = null,
+  onDuplicateCurve = null,
+  onCurveTranslated = null,
+  onDeletePoint = null,
   chartKey = null,
   onBeforeEdit = null,
   snapEnabled = false,
@@ -179,6 +186,7 @@ export default function FanChartEditor({
   useEffect(() => { curvesRef.current = curves }, [curves])
 
   const [tooltip, setTooltip] = useState(null)
+  const [curveDrag, setCurveDrag] = useState(null)
   const [, setHoveredCurve] = useState(null)
   const [curveTooltip, setCurveTooltip] = useState(null)
   const svgRef = useRef(null)
@@ -301,7 +309,81 @@ export default function FanChartEditor({
     }
   }
 
+  const handleCurveMouseDown = (e, curve) => {
+    if (!editable || !(e.ctrlKey || e.metaKey) || e.button !== 0) return
+    if (!onDuplicateCurve || !onCurveTranslated) return
+    if (isCurveLocked(curve)) return
+    e.preventDefault()
+    e.stopPropagation()
+    const copy = onDuplicateCurve(curve.id)
+    if (!copy) return
+    const startX = e.clientX
+    const startY = e.clientY
+    let moved = false
+    setCurveDrag({ id: copy.id, dx: 0, dy: 0 })
+    const onMove = (ev) => {
+      const dx = ev.clientX - startX
+      const dy = ev.clientY - startY
+      if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) moved = true
+      setCurveDrag({ id: copy.id, dx, dy })
+    }
+    const onUp = (ev) => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      const dx = ev.clientX - startX
+      const dy = ev.clientY - startY
+      setCurveDrag(null)
+      if (!moved) return
+      const { xScale, yScale } = getCurveScales(copy.curve_type)
+      if (!xScale || !yScale) return
+      const nextPoints = (copy.points || []).map(p => {
+        const nx = xScale.invert(xScale(p.x) + dx)
+        const ny = yScale.invert(yScale(p.y) + dy)
+        return {
+          ...p,
+          x: +Number(nx).toFixed(4),
+          y: +Number(ny).toFixed(4),
+        }
+      })
+      const patches = []
+      ;(annotations || []).forEach(a => {
+        if (String(a.curve_id) !== String(copy.id)) return
+        const upd = {}
+        if (a.point_index == null && a.anchor) {
+          const ax = xScale.invert(xScale(a.anchor.x) + dx)
+          const ay = yScale.invert(yScale(a.anchor.y) + dy)
+          if (Number.isFinite(ax) && Number.isFinite(ay)) {
+            upd.anchor = { x: +Number(ax).toFixed(4), y: +Number(ay).toFixed(4) }
+          }
+        }
+        if (a.label) {
+          const lx = xScale.invert(xScale(a.label.x) + dx)
+          const ly = yScale.invert(yScale(a.label.y) + dy)
+          if (Number.isFinite(lx) && Number.isFinite(ly)) {
+            upd.label = { x: +Number(lx).toFixed(4), y: +Number(ly).toFixed(4) }
+          }
+        }
+        if (Object.keys(upd).length) patches.push({ id: a.id, ...upd })
+      })
+      onCurveTranslated(copy.id, nextPoints, patches)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
   const handlePlotClick = (e) => {
+    if (ocrPickMode) {
+      if (!onPickOcrAt) return
+      const pos = clientToPlot(e.clientX, e.clientY)
+      if (!pos || !bgTransform) return
+      const { slopeX, slopeY, tx, ty } = bgTransform
+      if (!slopeX || !slopeY) return
+      const px = (pos.sx - tx) / slopeX
+      const py = (pos.sy - ty) / slopeY
+      if (!Number.isFinite(px) || !Number.isFinite(py)) return
+      onPickOcrAt({ px, py })
+      return
+    }
     if (e.target.tagName === 'circle') return
     const pos = clientToPlot(e.clientX, e.clientY)
     if (!pos) return
@@ -447,10 +529,60 @@ export default function FanChartEditor({
     return calibrationImageTransform(backgroundCalibration, xScale, yScale)
   }, [backgroundCalibration, primaryXAxis, primaryYAxis, viewInfo.domains, innerW, innerH])
 
+  const ocrPickBoxes = useMemo(() => {
+    if (!ocrPickMode || !bgTransform || !backgroundVisible) return []
+    const boxes = []
+    for (const item of ocrItems || []) {
+      const text = String(item?.text ?? '').trim()
+      const b = item?.bbox
+      if (!text || !Array.isArray(b) || b.length < 4) continue
+      const [x1, y1, x2, y2] = b.map(Number)
+      if (![x1, y1, x2, y2].every(Number.isFinite)) continue
+      const left = Math.min(x1, x2)
+      const top = Math.min(y1, y2)
+      const w = Math.abs(x2 - x1)
+      const h = Math.abs(y2 - y1)
+      if (w <= 0 || h <= 0) continue
+      boxes.push({
+        text,
+        x: bgTransform.slopeX * left + bgTransform.tx,
+        y: bgTransform.slopeY * top + bgTransform.ty,
+        w: w * bgTransform.slopeX,
+        h: h * bgTransform.slopeY,
+      })
+    }
+    return boxes
+  }, [ocrPickMode, ocrItems, bgTransform, backgroundVisible])
+
   const visibleCurves = (curves || []).filter(isCurveVisible)
   const traceActiveCurve = (curves || []).find(c => String(c.id) === String(activeCurveId))
   const traceLayerType = traceActiveCurve?.curve_type ?? activeLayer
   const traceScales = getCurveScales(traceLayerType)
+
+  useEffect(() => {
+    if (!editable || !selectedPoint || !onDeletePoint) return undefined
+    const onKeyDown = (e) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return
+      if (e.defaultPrevented) return
+      const target = e.target
+      if (target && (
+        target.tagName === 'INPUT'
+        || target.tagName === 'TEXTAREA'
+        || target.tagName === 'SELECT'
+        || target.isContentEditable
+      )) return
+      const curve = (curvesRef.current || []).find(
+        c => String(c.id) === String(selectedPoint.curveId),
+      )
+      if (!curve || isCurveLocked(curve)) return
+      e.preventDefault()
+      onDeletePoint(selectedPoint.curveId, selectedPoint.pointIndex)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editable, selectedPoint, onDeletePoint, resolvedLayerSettings])
+
   const operatingColor = (op) => (
     op.is_target ? '#f97316' : op.in_working_zone !== false ? '#0891b2' : '#ef4444'
   )
@@ -491,7 +623,9 @@ export default function FanChartEditor({
         <g
           transform={`translate(${margin.left},${margin.top})`}
           style={{
-            cursor: traceMode
+            cursor: ocrPickMode
+              ? 'crosshair'
+              : traceMode
               ? 'crosshair'
               : editable && activeCurveId
                 ? (editTool === 'add' ? 'crosshair' : editTool === 'pan' ? 'grab' : 'default')
@@ -537,8 +671,10 @@ export default function FanChartEditor({
             const sorted = [...(curve.points || [])].sort((a, b) => a.x - b.x)
             const opacity = (layerCfg.opacity ?? 1) * (activeCurveId && !isActive ? 0.35 : 1)
 
+            const isDraggingCopy = curveDrag && String(curveDrag.id) === String(curve.id)
             return (
-              <g key={curve.id ?? ci}>
+              <g key={curve.id ?? ci}
+                transform={isDraggingCopy ? `translate(${curveDrag.dx},${curveDrag.dy})` : undefined}>
                 {sorted.length >= 2 && (
                   <LinePath
                     data={sorted}
@@ -552,6 +688,7 @@ export default function FanChartEditor({
                     }
                     fill="none"
                     opacity={opacity}
+                    onMouseDown={(e) => handleCurveMouseDown(e, curve)}
                     onClick={() => onCurveClick?.(curve.id)}
                     onDoubleClick={(e) => {
                       if (!editable || locked || !onInsertPoint) return
@@ -722,6 +859,28 @@ export default function FanChartEditor({
             />
           )}
 
+            {ocrPickBoxes.length > 0 && (
+              <g>
+                {ocrPickBoxes.map((box, i) => (
+                  <rect
+                    key={`ocr-pick-${i}-${box.text}`}
+                    x={box.x} y={box.y} width={box.w} height={box.h}
+                    fill="rgba(59,130,246,0.16)"
+                    stroke="#2563eb"
+                    strokeWidth={1.2}
+                    strokeDasharray="3 2"
+                    style={{ cursor: 'pointer' }}
+                    pointerEvents="all"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onPickOcrText?.(box.text)
+                    }}
+                  >
+                    <title>{box.text}</title>
+                  </rect>
+                ))}
+              </g>
+            )}
           </g>
 
           <g pointerEvents="none">

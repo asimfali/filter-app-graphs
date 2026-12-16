@@ -1,3 +1,6 @@
+/* eslint-disable react/prop-types */
+import { useEffect } from 'react'
+
 const MAX_WIDTH_CLS = {
     xs: 'max-w-xs',
     sm: 'max-w-sm',
@@ -14,6 +17,11 @@ export default function Modal({
     scrollBody, closeOnBackdropClick, footer, headerExtra,
     bodyClassName, forceDark, fullscreen,
 }) {
+    useEffect(() => {
+        const prev = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        return () => { document.body.style.overflow = prev; };
+    }, []);
     const width = maxWidth ?? (wide ? '2xl' : 'md');
     const cardBg = forceDark ? 'bg-neutral-900' : 'bg-white dark:bg-neutral-900';
     const cardBorder = forceDark ? 'border border-gray-700' : '';

@@ -52,9 +52,10 @@ export default function PointInspector({
       <button
         type="button"
         onClick={onDelete}
+        title="Удалить выбранную точку (клавиша Del)"
         className="text-xs text-red-500 hover:text-red-700 px-2 py-1 rounded border border-red-200 dark:border-red-800"
       >
-        Удалить точку
+        Удалить точку <span className="opacity-60">(Del)</span>
       </button>
       <button
         type="button"
