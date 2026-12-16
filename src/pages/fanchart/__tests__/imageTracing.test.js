@@ -190,6 +190,68 @@ describe('traceCurvePoints', () => {
     }
   })
 
+  it('перешагивает разрыв под подписью и сглаживает его по касательным', () => {
+    const width = 220
+    const height = 140
+    const { image, drawPath, setPixel } = makeCanvas(width, height)
+    const arcY = x => 95 - 32 * Math.exp(-(((x - 110) / 28) ** 2))
+    const pts = []
+    for (let x = 10; x <= 210; x += 2) {
+      if (x >= 92 && x <= 128) continue
+      pts.push({ x, y: arcY(x) })
+    }
+    drawPath(pts, [70, 150, 215], 3)
+    // Чёрная подпись/ореол поверх линии в разрыве.
+    for (let x = 92; x <= 128; x++) {
+      for (let y = 55; y <= 80; y++) setPixel(x, y, [20, 20, 20])
+    }
+    const calibration = {
+      version: 1, image_width: width, image_height: height,
+      x: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: width, value: width }] },
+      y: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: height, value: height }] },
+    }
+    const points = traceCurvePoints(
+      image,
+      [{ x: 15, y: arcY(15) }, { x: 205, y: arcY(205) }],
+      calibration,
+      { corridor: 40, sensitivity: 0.8, tolerance: 1, maxGap: 70 },
+    )
+    const bridge = points.filter(p => p.x > 96 && p.x < 124)
+    expect(bridge.length).toBeGreaterThan(0)
+    // Без моста прямой отрезок между краями разрыва был бы на y≈74;
+    // мост по касательным прогибается вниз к дуге.
+    expect(Math.min(...bridge.map(p => p.y))).toBeLessThan(70)
+  })
+
+  it('идёт по выгнутой толстой линии, даже если она выходит за «коридор» прямого отрезка', () => {
+    const width = 240
+    const height = 180
+    const { image, drawPath } = makeCanvas(width, height)
+    const arcY = x => 40 + 55 * Math.sin((x - 20) / 200 * Math.PI)
+    const pts = []
+    for (let x = 20; x <= 220; x += 2) pts.push({ x, y: arcY(x) })
+    drawPath(pts, [95, 95, 95], 5)
+    // Более тёмная тонкая сетка внутри области.
+    const calibration = {
+      version: 1, image_width: width, image_height: height,
+      x: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: width, value: width }] },
+      y: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: height, value: height }] },
+    }
+    const points = traceCurvePoints(
+      image,
+      [{ x: 20, y: arcY(20) }, { x: 220, y: arcY(220) }],
+      calibration,
+      { corridor: 8, sensitivity: 0.75, tolerance: 1.5, maxGap: 0 },
+    )
+    // Верхняя точка дуги ~y=95, середина должна следовать дуге, а не прямой y=40.
+    expect(points.some(p => p.x > 90 && p.x < 150 && p.y > 75)).toBe(true)
+    const mid = points.filter(p => p.x > 60 && p.x < 180)
+    expect(mid.length).toBeGreaterThan(0)
+    for (const p of points) {
+      expect(Math.abs(p.y - arcY(p.x))).toBeLessThan(15)
+    }
+  })
+
   it('возвращает пустой список без двух якорей', () => {
     const img = makeImage(10, 10, () => {})
     expect(traceCurvePoints(img, [], null)).toEqual([])

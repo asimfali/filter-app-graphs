@@ -15,8 +15,14 @@ export default function CurvesPanel({
   onDeleteCurve,
   onAddCurve,
   onSelectLayer,
+  backgroundImage = null,
+  labelPickActive = false,
+  labelPickLoading = false,
+  labelPickError = null,
+  onToggleLabelPick,
 }) {
   const layerCurves = curves.filter(c => c.curve_type === activeLayer)
+  const otherCurves = curves.filter(c => c.curve_type !== activeLayer)
   const activeCurve = curves.find(c => String(c.id) === String(activeCurveId))
   const layerLocked = layerSettings?.layers?.[activeLayer]?.locked === true
 
@@ -49,7 +55,34 @@ export default function CurvesPanel({
       </div>
 
       {layerCurves.length === 0 && (
-        <div className="text-[11px] text-gray-400">В этом слое пока нет кривых</div>
+        <div className="space-y-1.5">
+          <div className="text-[11px] text-gray-400">В этом слое пока нет кривых</div>
+          {otherCurves.length > 0 && (
+            <>
+              <div className="text-[10px] text-gray-400">Кривые в других слоях — нажмите, чтобы выбрать:</div>
+              <div className="space-y-1">
+                {otherCurves.map(c => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => onSelectCurve?.(c.id)}
+                    className="w-full flex items-center gap-1.5 rounded border border-gray-200 dark:border-gray-700
+                      bg-white dark:bg-neutral-900 px-2 py-1 text-[11px] text-left
+                      text-gray-700 dark:text-gray-300 hover:border-blue-400"
+                  >
+                    <span className="inline-block w-2.5 h-2.5 rounded-sm shrink-0"
+                      style={{ backgroundColor: c.color || layerSettings?.layers?.[c.curve_type]?.color || '#1d4ed8' }} />
+                    <span className="truncate flex-1">{c.label || c.curve_type}</span>
+                    <span className="text-[10px] text-gray-400 truncate max-w-24">
+                      {LAYER_LABELS[c.curve_type] ?? c.curve_type}
+                    </span>
+                    <span className="text-[10px] text-gray-400 shrink-0">{c.points?.length ?? 0} т.</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
       )}
 
       <div className="space-y-1 max-h-44 overflow-y-auto pr-1">
@@ -115,6 +148,24 @@ export default function CurvesPanel({
               placeholder="Метка кривой"
               className="text-xs bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1 flex-1 min-w-24 text-gray-700 dark:text-gray-300"
             />
+            {backgroundImage ? (
+              <button
+                type="button"
+                disabled={layerLocked || labelPickLoading}
+                onClick={() => onToggleLabelPick?.(!labelPickActive)}
+                title="Кликнуть по подписи на подложке — распознать область и подставить текст в название кривой"
+                className={`text-[11px] rounded px-2 py-1 border transition-colors disabled:opacity-40
+                  ${labelPickActive
+                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300'
+                    : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-900 text-gray-600 dark:text-gray-300 hover:border-blue-400'}`}
+              >
+                {labelPickLoading
+                  ? 'Распознаём…'
+                  : labelPickActive
+                    ? 'Кликните подпись на графике…'
+                    : 'OCR подпись на графике'}
+              </button>
+            ) : null}
             <select
               value={activeCurve.curve_type || 'PRESSURE'}
               onChange={e => {
@@ -139,6 +190,14 @@ export default function CurvesPanel({
               <option value="linear">Прямые</option>
             </select>
           </div>
+          {labelPickActive && !labelPickLoading && (
+            <div className="text-[10px] text-blue-600 dark:text-blue-400">
+              Кликните по нужной подписи прямо на графике (если подпись уже была распознана — возьмётся из кэша, иначе OCR распознает выделенную область).
+            </div>
+          )}
+          {labelPickError && (
+            <div className="text-[10px] text-amber-600 dark:text-amber-400">{labelPickError}</div>
+          )}
           <div className="flex items-center gap-2">
             <input
               type="number"

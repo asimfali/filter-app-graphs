@@ -1,10 +1,11 @@
+/* eslint-disable react/prop-types */
 import { useState } from 'react'
 import { selectionApi } from '../../api/selection'
 import Field from './Field'
 
 export default function NetworkCurvePanel({ xDomain, onNetworkCurve, onOperatingPoint,
   productFilter, onSelection, onCalc, scaleType = 'log', chartId = null,
-  xLabel = 'Q, тыс.м³/ч', yLabel = 'Pv, Па', xScaleFactor = 1.0, yScaleFactor = 1.0 }) {
+  xLabel = 'Q, тыс.м³/ч', yLabel = 'Pv, Па' }) {
   const [qRef, setQRef] = useState('')
   const [pvRef, setPvRef] = useState('')
   const [nAbove, setNAbove] = useState(3)
@@ -71,48 +72,55 @@ export default function NetworkCurvePanel({ xDomain, onNetworkCurve, onOperating
   }
 
   return (
-    <div className="flex items-center gap-3 p-3 rounded-xl border border-gray-200
+    <div className="flex flex-wrap items-end gap-x-3 gap-y-2 p-3 rounded-xl border border-gray-200
                     dark:border-gray-700 bg-gray-50 dark:bg-neutral-800">
-      <span className="text-xs text-gray-500 dark:text-gray-400 shrink-0">
-        Характеристика сети:
-      </span>
-      <Field label={xLabel} value={qRef} onChange={setQRef} placeholder="1.5" />
-      <Field label={yLabel} value={pvRef} onChange={setPvRef} placeholder="200" />
-      {/* Разделитель */}
-      <span className="text-xs text-gray-400 shrink-0">Подобрать:</span>
-      <div className="flex items-center gap-1">
-        <span className="text-xs text-gray-500 shrink-0">выше:</span>
-        <input
-          type="number"
-          min={0} max={10}
-          value={nAbove}
-          onChange={e => setNAbove(parseInt(e.target.value) || 0)}
-          className="with-arrows w-14 text-sm rounded-lg border border-gray-200 dark:border-gray-700
-               bg-white dark:bg-neutral-800 text-gray-900 dark:text-white
-               px-2 py-2 focus:outline-none focus:border-blue-500"
-        />
+      <div className="w-full text-xs font-medium text-gray-500 dark:text-gray-400">
+        Характеристика сети
       </div>
-      <div className="flex items-center gap-1">
-        <span className="text-xs text-gray-500 shrink-0">ниже:</span>
-        <input
-          type="number"
-          min={0} max={10}
-          value={nBelow}
-          onChange={e => setNBelow(parseInt(e.target.value) || 0)}
-          className="with-arrows w-14 text-sm rounded-lg border border-gray-200 dark:border-gray-700
-               bg-white dark:bg-neutral-800 text-gray-900 dark:text-white
-               px-2 py-2 focus:outline-none focus:border-blue-500"
-        />
+      <div className="w-28 shrink-0">
+        <Field label={xLabel} value={qRef} onChange={setQRef} placeholder="1.5" />
       </div>
-      <button onClick={handleCalc}
-        className="text-xs bg-gray-600 hover:bg-gray-700 text-white
-                   px-3 py-2 rounded-lg transition-colors shrink-0">
-        Построить
-      </button>
-      <button onClick={handleClear}
-        className="text-xs text-gray-400 hover:text-gray-600 transition-colors shrink-0">
-        Очистить
-      </button>
+      <div className="w-28 shrink-0">
+        <Field label={yLabel} value={pvRef} onChange={setPvRef} placeholder="200" />
+      </div>
+      <div className="flex items-end gap-2 shrink-0">
+        <span className="text-xs text-gray-400 pb-2">Подобрать:</span>
+        <label className="flex flex-col gap-1 text-[11px] text-gray-500">
+          выше
+          <input
+            type="number"
+            min={0} max={10}
+            value={nAbove}
+            onChange={e => setNAbove(parseInt(e.target.value) || 0)}
+            className="with-arrows w-14 text-sm rounded-lg border border-gray-200 dark:border-gray-700
+                 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white
+                 px-2 py-2 focus:outline-none focus:border-blue-500"
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-[11px] text-gray-500">
+          ниже
+          <input
+            type="number"
+            min={0} max={10}
+            value={nBelow}
+            onChange={e => setNBelow(parseInt(e.target.value) || 0)}
+            className="with-arrows w-14 text-sm rounded-lg border border-gray-200 dark:border-gray-700
+                 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white
+                 px-2 py-2 focus:outline-none focus:border-blue-500"
+          />
+        </label>
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        <button onClick={handleCalc}
+          className="text-xs bg-gray-600 hover:bg-gray-700 text-white
+                     px-3 py-2 rounded-lg transition-colors shrink-0">
+          Построить
+        </button>
+        <button onClick={handleClear}
+          className="text-xs text-gray-400 hover:text-gray-600 transition-colors shrink-0">
+          Очистить
+        </button>
+      </div>
     </div>
   )
 }

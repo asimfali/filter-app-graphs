@@ -113,6 +113,51 @@ describe('FanChartEditor — привязка к сетке', () => {
   })
 })
 
+describe('FanChartEditor — Ctrl+drag копирование кривой', () => {
+  it('по Ctrl+mousedown дублирует кривую и после drag сдвигает точки копии', () => {
+    const copy = {
+      id: 'p1_copy', curve_type: 'PRESSURE', label: 'n=100',
+      points: [{ x: 2, y: 10 }, { x: 5, y: 30 }, { x: 8, y: 60 }],
+    }
+    const onDuplicateCurve = vi.fn(() => copy)
+    const onCurveTranslated = vi.fn()
+    const { container } = setup({ onDuplicateCurve, onCurveTranslated })
+    const path = container.querySelector('path.visx-linepath')
+    fireEvent.mouseDown(path, { button: 0, ctrlKey: true, clientX: 100, clientY: 100 })
+    expect(onDuplicateCurve).toHaveBeenCalledWith('p1')
+    fireEvent.mouseMove(window, { clientX: 140, clientY: 120 })
+    fireEvent.mouseUp(window, { clientX: 140, clientY: 120 })
+    expect(onCurveTranslated).toHaveBeenCalledTimes(1)
+    const [id, points] = onCurveTranslated.mock.calls[0]
+    expect(id).toBe('p1_copy')
+    expect(points).toHaveLength(3)
+    // Сдвиг по экрану вправо увеличивает X, вниз по лог-оси Y — уменьшает Y.
+    expect(points[1].x).toBeGreaterThan(copy.points[1].x)
+    expect(points[1].y).toBeLessThan(copy.points[1].y)
+    vi.restoreAllMocks()
+  })
+})
+
+describe('FanChartEditor — удаление точки клавишей Del', () => {
+  it('удаляет выбранную точку по Delete, но не при вводе в input', () => {
+    const onDeletePoint = vi.fn()
+    const { container } = setup({
+      selectedPoint: { curveId: 'p1', pointIndex: 1 },
+      onDeletePoint,
+    })
+    const input = container.querySelector('input')
+    if (input) {
+      fireEvent.keyDown(input, { key: 'Delete' })
+      expect(onDeletePoint).not.toHaveBeenCalled()
+    }
+    fireEvent.keyDown(window, { key: 'Delete' })
+    expect(onDeletePoint).toHaveBeenCalledWith('p1', 1)
+    onDeletePoint.mockClear()
+    fireEvent.keyDown(window, { key: 'Backspace' })
+    expect(onDeletePoint).toHaveBeenCalledWith('p1', 1)
+  })
+})
+
 describe('FanChartEditor — выноски', () => {
   it('рисует текст выноски и двигает подпись мышью', () => {
     const onUpdateAnnotation = vi.fn()

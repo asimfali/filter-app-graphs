@@ -19,10 +19,12 @@ export default function TracingPanel({
   onSelectLayer,
   axes,
   onApplyPoints,
+  onFinish,
 }) {
   const [corridor, setCorridor] = useState(14)
   const [sensitivity, setSensitivity] = useState(0.75)
-  const [replace, setReplace] = useState(false)
+  const [maxGap, setMaxGap] = useState(80)
+  const [replace, setReplace] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const cacheRef = useRef({ url: null, data: null })
@@ -63,6 +65,7 @@ export default function TracingPanel({
       const points = traceCurvePoints(imageData, anchorsPx, calibration, {
         corridor,
         sensitivity,
+        maxGap,
         tolerance: 2,
         pixelToData: axes
           ? (px, py) => imagePixelToLayerData(px, py, calibration, axes, activeLayerType)
@@ -90,7 +93,14 @@ export default function TracingPanel({
     })
     setAnchors([])
     setPreview(null)
+    // Остаёмся в режиме трассировки: пользователь сам завершает кнопкой.
+  }
+
+  const handleFinish = () => {
+    setAnchors([])
+    setPreview(null)
     setTraceMode(false)
+    onFinish?.()
   }
 
   if (!traceMode) {
@@ -110,7 +120,7 @@ export default function TracingPanel({
             ? 'Нужна подложка с калибровкой'
             : !activeCurveId
               ? `Трассировка по подложке (создаст кривую в слое: ${LAYER_LABELS[activeLayerType] ?? activeLayerType})`
-              : 'Полуавтоматическая трассировка по подложке (якоря + поиск по линии)'}
+              : `Трассировка → ${activeCurveLabel || 'выбранная кривая'}`}
         </span>
       </div>
     )
@@ -124,8 +134,10 @@ export default function TracingPanel({
           кликайте по подложке, ставя якоря (начало → промежуточные → конец)
         </span>
         <span className="text-[11px] text-gray-500">якорей: {anchors.length}</span>
-        {activeCurveId && activeCurveLabel && (
-          <span className="text-[11px] text-gray-500">кривая: {activeCurveLabel}</span>
+        {activeCurveId && (
+          <span className="text-[11px] text-gray-600 dark:text-gray-300">
+            кривая: <span className="font-medium">{activeCurveLabel || '(без метки)'}</span>
+          </span>
         )}
         {!activeCurveId && (
           <label className="flex items-center gap-1 text-[11px] text-gray-500">
@@ -163,6 +175,17 @@ export default function TracingPanel({
             className="w-20"
           />
         </label>
+        <label className="flex items-center gap-1 text-[11px] text-gray-500"
+          title="Максимальная длина участка, который можно перешагнуть под подписью/разрывом">
+          разрыв
+          <input
+            type="range" min="0" max="160" step="10"
+            value={maxGap}
+            onChange={e => setMaxGap(parseInt(e.target.value, 10))}
+            className="w-20"
+          />
+          <span>{maxGap}px</span>
+        </label>
         <label className="flex items-center gap-1 text-[11px] text-gray-500">
           <input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />
           заменить точки кривой
@@ -180,7 +203,7 @@ export default function TracingPanel({
           onClick={() => { setAnchors([]); setPreview(null) }}
           className="text-xs text-gray-500 hover:text-gray-700 px-2 py-1.5"
         >
-          Очистить якоря
+          Отменить ввод
         </button>
         <button
           type="button"
@@ -198,10 +221,13 @@ export default function TracingPanel({
         </button>
         <button
           type="button"
-          onClick={handleToggle}
-          className="text-xs text-gray-500 hover:text-gray-700 px-2 py-1.5"
+          onClick={handleFinish}
+          className="text-xs px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600
+            text-gray-600 dark:text-gray-300 hover:border-amber-500 hover:text-amber-700
+            dark:hover:text-amber-300 transition-colors"
+          title="Завершить трассировку и выйти из режима"
         >
-          Выйти
+          Завершить
         </button>
       </div>
       {error && <div className="text-[11px] text-red-600">{error}</div>}

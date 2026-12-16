@@ -581,6 +581,22 @@ export default function useFanChartData() {
     const curve = (chartData || []).find(c => String(c.id) === String(curveId))
     if (curve?.curve_type) setActiveLayer(curve.curve_type)
     setSelectedPoint(null)
+    setTraceAnchors([])
+    setTracePreview(null)
+  }
+
+  const handleSelectLayer = (layer) => {
+    if (!layer) return
+    const active = activeCurveId != null
+      ? (chartData || []).find(c => String(c.id) === String(activeCurveId))
+      : null
+    // При смене слоя сбрасываем выбранную кривую из другого слоя, иначе
+    // трассировка/добавление точек уйдут в старую кривую.
+    if (active && active.curve_type !== layer) setActiveCurveId(null)
+    setActiveLayer(layer)
+    setSelectedPoint(null)
+    setTraceAnchors([])
+    setTracePreview(null)
   }
 
   const handleUpdatePoint = (curveId, pointIndex, patch) => {
@@ -637,6 +653,19 @@ export default function useFanChartData() {
     setChartData(prev => (prev || []).map(c => (
       String(c.id) === String(curveId) ? { ...c, ...patch } : c
     )))
+  }
+
+  const handleCurveTranslated = (curveId, points, annotationPatches = []) => {
+    setChartData(prev => (prev || []).map(c => (
+      String(c.id) === String(curveId) ? { ...c, points } : c
+    )))
+    if (annotationPatches.length) {
+      const byId = new Map(annotationPatches.map(p => [String(p.id), p]))
+      setAnnotationsState(prev => prev.map(a => {
+        const patch = byId.get(String(a.id))
+        return patch ? { ...a, ...patch } : a
+      }))
+    }
   }
 
   const handleDeleteCurve = (curveId) => {
@@ -1026,7 +1055,7 @@ export default function useFanChartData() {
     handleAxesChange,
     updateAnnotation, deleteAnnotation, addAnnotation,
     handleUpdatePoint, handleDeletePoint, handleSelectPoint,
-    handleCurveUpdate, handleDeleteCurve, handleSelectCurve,
+    handleCurveUpdate, handleCurveTranslated, handleDeleteCurve, handleSelectCurve, handleSelectLayer,
     handleInsertPoint: handleAddPoint,
     handleApplyTracePoints,
     handleCopyCurve, pasteCurveFromClipboard, handleDuplicateCurve,

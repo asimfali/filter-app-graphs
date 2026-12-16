@@ -214,11 +214,106 @@ function distToSegment(px, py, ax, ay, bx, by) {
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 }
 
+const DIR_DX = [1, 1, 0, -1, -1, -1, 0, 1]
+const DIR_DY = [0, 1, 1, 1, 0, -1, -1, -1]
+const DIR_MULT = [1, Math.SQRT2, 1, Math.SQRT2, 1, Math.SQRT2, 1, Math.SQRT2]
+const STATE_DIRS = 9 // 8 направлений + виртуальное стартовое состояние
+// Штраф за смену направления: 45°, 90°, 135°, 180°
+const TURN_COST = [0, 0.15, 0.4, 1.0, 3.0]
+
+function pathPointStrength(imageData, point, profile) {
+  const { best, mean } = patchColorScore(
+    imageData, point.x, point.y, profile.patchRadius, profile,
+  )
+  return 0.65 * best + 0.35 * mean
+}
+
+function normalizeVec(dx, dy) {
+  const len = Math.hypot(dx, dy)
+  return len > 1e-6 ? { x: dx / len, y: dy / len } : { x: 0, y: 0 }
+}
+
+/**
+ * Заменяет участки пути, где линия не совпадает с целевой (белый ореол подписи,
+ * текст другого цвета, разрыв), плавной кривой Безье по касательным соседних
+ * уверенных участков.
+ */
+function bridgePathGaps(imageData, path, profile, maxGapPx, step = 1) {
+  const n = path.length
+  if (n < 4) return path
+  const threshold = profile.sat > 0.12 ? 0.22 : 0.3
+  const strengths = new Array(n)
+  for (let i = 0; i < n; i++) {
+    strengths[i] = pathPointStrength(imageData, path[i], profile)
+  }
+  // Расширяем «слабую» зону на радиус патча: у края подписи патч ещё
+  // захватывает пиксели линии, но путь там уже мог уйти с неё.
+  const margin = Math.max(1, Math.ceil((profile.patchRadius + 1) / Math.max(1, step)))
+  const weakRaw = new Uint8Array(n)
+  for (let i = 0; i < n; i++) {
+    if (strengths[i] < threshold) weakRaw[i] = 1
+  }
+  const weak = new Uint8Array(n)
+  for (let i = 0; i < n; i++) {
+    if (!weakRaw[i]) continue
+    const lo = Math.max(0, i - margin)
+    const hi = Math.min(n - 1, i + margin)
+    for (let q = lo; q <= hi; q++) weak[q] = 1
+  }
+  const out = []
+  let i = 0
+  while (i < n) {
+    if (!weak[i]) {
+      out.push(path[i])
+      i++
+      continue
+    }
+    let j = i
+    while (j < n && weak[j]) j++
+    const runLen = j - i // слабые точки i .. j-1
+    if (i > 0 && j < n && runLen >= 2) {
+      const before = path[i - 1]
+      const after = path[j]
+      const gapX = after.x - before.x
+      const gapY = after.y - before.y
+      const gapDist = Math.hypot(gapX, gapY)
+      if (gapDist > 0 && gapDist <= maxGapPx) {
+        const k = 3
+        const beforePrev = path[Math.max(0, i - 1 - k)]
+        const afterNext = path[Math.min(n - 1, j + k)]
+        let t0 = normalizeVec(before.x - beforePrev.x, before.y - beforePrev.y)
+        let t1 = normalizeVec(afterNext.x - after.x, afterNext.y - after.y)
+        const chord = normalizeVec(gapX, gapY)
+        if (!(t0.x * chord.x + t0.y * chord.y > 0.2)) t0 = chord
+        if (!(t1.x * chord.x + t1.y * chord.y > 0.2)) t1 = chord
+        const c = gapDist / 3
+        const p1 = { x: before.x + t0.x * c, y: before.y + t0.y * c }
+        const p2 = { x: after.x - t1.x * c, y: after.y - t1.y * c }
+        for (let s = 1; s <= runLen; s++) {
+          const t = s / (runLen + 1)
+          const mt = 1 - t
+          const x = mt * mt * mt * before.x + 3 * mt * mt * t * p1.x
+            + 3 * mt * t * t * p2.x + t * t * t * after.x
+          const y = mt * mt * mt * before.y + 3 * mt * mt * t * p1.y
+            + 3 * mt * t * t * p2.y + t * t * t * after.y
+          out.push({ x, y })
+        }
+        i = j
+        continue
+      }
+    }
+    for (let q = i; q < j; q++) out.push(path[q])
+    i = j
+  }
+  return out
+}
+
 function traceSegment(imageData, start, end, options = {}) {
   const {
     corridor = 14,
     sensitivity = 0.75,
     profile = null,
+    maxGap = 0,
   } = options
   const { width, height } = imageData
   const step = Math.max(1, Math.ceil(Math.max(width, height) / 800))
@@ -230,11 +325,17 @@ function traceSegment(imageData, start, end, options = {}) {
   const endX = Math.max(0, Math.min(gw - 1, Math.round(end.x / step)))
   const endY = Math.max(0, Math.min(gh - 1, Math.round(end.y / step)))
   const corridorCells = Math.max(2, Math.ceil(corridor / step))
+  // Мягкий коридор: кривая между якорями может заметно выгибаться за
+  // пределы прямого отрезка. Позволяем пути отклониться дальше, но с
+  // растущим штрафом, чтобы он всё равно предпочитал целевую линию.
+  const segCellsLen = Math.hypot(endX - startX, endY - startY)
+  const softCells = Math.max(corridorCells + 4, Math.ceil(segCellsLen * 0.4))
+  const softPad = Math.min(120, softCells + 2)
 
-  const minX = Math.max(0, Math.min(startX, endX) - corridorCells - 2)
-  const maxX = Math.min(gw - 1, Math.max(startX, endX) + corridorCells + 2)
-  const minY = Math.max(0, Math.min(startY, endY) - corridorCells - 2)
-  const maxY = Math.min(gh - 1, Math.max(startY, endY) + corridorCells + 2)
+  const minX = Math.max(0, Math.min(startX, endX) - softPad)
+  const maxX = Math.min(gw - 1, Math.max(startX, endX) + softPad)
+  const minY = Math.max(0, Math.min(startY, endY) - softPad)
+  const maxY = Math.min(gh - 1, Math.max(startY, endY) + softPad)
   const bw = maxX - minX + 1
   const bh = maxY - minY + 1
   if (bw <= 0 || bh <= 0) return [start, end]
@@ -242,6 +343,7 @@ function traceSegment(imageData, start, end, options = {}) {
   const total = bw * bh
   const localStart = (startY - minY) * bw + (startX - minX)
   const localEnd = (endY - minY) * bw + (endX - minX)
+  if (localStart === localEnd) return [start, end]
 
   const costCache = new Float32Array(total)
   const costReady = new Uint8Array(total)
@@ -253,94 +355,98 @@ function traceSegment(imageData, start, end, options = {}) {
     const sx = gx * step + step / 2
     const sy = gy * step + step / 2
     const d = distToSegment(sx, sy, start.x, start.y, end.x, end.y)
-    if (d > corridor + step) {
-      costReady[li] = 1
-      costCache[li] = Infinity
-      return Infinity
-    }
+    const excess = Math.max(0, d - corridor)
+    const corridorPenalty = excess * 0.15
     if (profile) {
       const { best, mean } = patchColorScore(imageData, sx, sy, profile.patchRadius, profile)
       // Цвет даёт основной вес, средняя заполненность окна отличает
-      // толстую линию от тонкой сетки/края. Чувствительность расширяет/сужает
-      // допуск к отклонению цвета (уже учтена в profile.sigma).
+      // толстую линию от тонкой сетки/края.
       const strength = 0.65 * best + 0.35 * mean
-      // Базовая цена 0.5 — не ниже эвристики A* (0.5 на клетку пути),
-      // иначе эвристика становится недопустимой и поиск срезает по прямой.
-      const cost = 0.5 + Math.pow(1 - strength, 1.6) * (80 / Math.max(0.05, Math.min(1, sensitivity)))
+      // Базовая цена 0.5 — не ниже эвристики A* (0.5 на клетку пути).
+      const cost = 0.5
+        + Math.pow(1 - strength, 1.6) * (80 / Math.max(0.05, Math.min(1, sensitivity)))
+        + corridorPenalty
       costReady[li] = 1
       costCache[li] = cost
       return cost
     }
     const lum = luminanceAt(imageData, sx, sy)
     const darkness = (255 - lum) / 255
-    const cost = 0.08 + Math.max(0.02, 1 - darkness * Math.max(0.05, sensitivity)) * 8
+    const cost = 0.5 + Math.max(0.02, 1 - darkness * Math.max(0.05, sensitivity)) * 8 + corridorPenalty
     costReady[li] = 1
     costCache[li] = cost
     return cost
   }
 
-  const gScore = new Float64Array(total)
+  const statesTotal = total * STATE_DIRS
+  const gScore = new Float32Array(statesTotal)
   gScore.fill(Infinity)
-  const cameFrom = new Int32Array(total)
+  const cameFrom = new Int32Array(statesTotal)
   cameFrom.fill(-1)
-  const closed = new Uint8Array(total)
+  const closed = new Uint8Array(statesTotal)
   const heap = new MinHeap()
-  const heuristic = (li) => {
+  const heuristicCell = (li) => {
     const ix = li % bw
     const iy = Math.floor(li / bw)
-    const ex = endX - minX
-    const ey = endY - minY
-    return Math.hypot(ix - ex, iy - ey) * 0.5
+    return Math.hypot(ix - (endX - minX), iy - (endY - minY)) * 0.5
   }
-  gScore[localStart] = 0
-  heap.push([heuristic(localStart), localStart])
+  const startState = localStart * STATE_DIRS + 8
+  gScore[startState] = 0
+  heap.push([heuristicCell(localStart), startState])
 
-  const dirs = [
-    [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
-    [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2],
-  ]
-
-  let found = false
+  let endState = -1
   while (heap.size > 0) {
     const top = heap.pop()
     if (!top) break
-    const li = top[1]
-    if (closed[li]) continue
-    if (li === localEnd) { found = true; break }
-    closed[li] = 1
+    const state = top[1]
+    if (closed[state]) continue
+    const dir = state % STATE_DIRS
+    const li = (state - dir) / STATE_DIRS
+    if (li === localEnd) { endState = state; break }
+    closed[state] = 1
     const ix = li % bw
     const iy = Math.floor(li / bw)
     const baseCost = cellCost(ix, iy)
     if (!Number.isFinite(baseCost)) continue
-    for (const [dx, dy, mult] of dirs) {
-      const nx = ix + dx
-      const ny = iy + dy
+    const baseG = gScore[state]
+    for (let d = 0; d < 8; d++) {
+      const nx = ix + DIR_DX[d]
+      const ny = iy + DIR_DY[d]
       if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue
       const nli = ny * bw + nx
-      if (closed[nli]) continue
       const nc = cellCost(nx, ny)
       if (!Number.isFinite(nc)) continue
-      const tentative = gScore[li] + ((baseCost + nc) / 2) * mult
-      if (tentative < gScore[nli]) {
-        gScore[nli] = tentative
-        cameFrom[nli] = li
-        heap.push([tentative + heuristic(nli), nli])
+      const state2 = nli * STATE_DIRS + d
+      if (closed[state2]) continue
+      let turn = 0
+      if (dir < 8) {
+        const diff = Math.abs(d - dir)
+        const steps = Math.min(diff, 8 - diff)
+        turn = TURN_COST[steps]
+      }
+      const tentative = baseG + ((baseCost + nc) / 2) * DIR_MULT[d] + turn
+      if (tentative < gScore[state2]) {
+        gScore[state2] = tentative
+        cameFrom[state2] = state
+        heap.push([tentative + heuristicCell(nli), state2])
       }
     }
   }
 
   const path = []
-  if (found) {
-    let cur = localEnd
-    let guard = total + 5
+  if (endState >= 0) {
+    let cur = endState
+    let guard = statesTotal + 5
     while (cur !== -1 && guard-- > 0) {
-      const ix = cur % bw
-      const iy = Math.floor(cur / bw)
+      const dir = cur % STATE_DIRS
+      const li = (cur - dir) / STATE_DIRS
+      const ix = li % bw
+      const iy = Math.floor(li / bw)
       path.push({
         x: (minX + ix) * step + step / 2,
         y: (minY + iy) * step + step / 2,
       })
-      if (cur === localStart) break
+      if (cur === startState) break
       cur = cameFrom[cur]
     }
     path.reverse()
@@ -349,6 +455,9 @@ function traceSegment(imageData, start, end, options = {}) {
   // Гарантируем точное попадание в якоря
   path[0] = { x: start.x, y: start.y }
   path[path.length - 1] = { x: end.x, y: end.y }
+  if (profile && maxGap > 0 && path.length > 3) {
+    return bridgePathGaps(imageData, path, profile, maxGap, step)
+  }
   return path
 }
 
@@ -470,15 +579,18 @@ export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, opti
   const scaleY = imageData.height / origH
   const anchors = anchorsOriginalPx.map(a => ({ x: a.x * scaleX, y: a.y * scaleY }))
 
-  const { tolerance = 2, pixelToData: mapPixel, ...segOptions } = options
+  const { tolerance = 2, pixelToData: mapPixel, maxGap = 80, ...segOptions } = options
   const profile = estimateTargetProfile(
     imageData, anchors, segOptions.sensitivity ?? 0.75,
   )
+  const scaleAvg = Math.max(0.0001, (scaleX + scaleY) / 2)
+  const maxGapPx = Math.max(0, Number(maxGap) || 0) * scaleAvg
   const fullPath = []
   for (let i = 0; i < anchors.length - 1; i++) {
     const seg = traceSegment(imageData, anchors[i], anchors[i + 1], {
       ...segOptions,
       profile,
+      maxGap: maxGapPx,
     })
     if (i > 0 && seg.length) seg.shift()
     fullPath.push(...seg)

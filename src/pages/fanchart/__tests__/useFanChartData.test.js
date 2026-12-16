@@ -223,6 +223,17 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.activeLayer).toBe('POWER')
   })
 
+  it('смена слоя сбрасывает активную кривую из другого слоя', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.handleSelectCurve('10') })
+    expect(String(result.current.activeCurveId)).toBe('10')
+    expect(result.current.activeLayer).toBe('PRESSURE')
+    act(() => { result.current.handleSelectLayer('EFFICIENCY') })
+    expect(result.current.activeLayer).toBe('EFFICIENCY')
+    expect(result.current.activeCurveId).toBeNull()
+  })
+
   it('ширина графика не раздувается legacy scale_ratio сверх области редактора', async () => {
     const { result } = renderHook(() => useFanChartData())
     act(() => { result.current.setCharts([chart1]) })

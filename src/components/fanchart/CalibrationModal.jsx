@@ -16,6 +16,7 @@ import {
   loadImagePixels,
 } from '../../pages/fanchart/imageTracing'
 import { selectionApi } from '../../api/selection'
+import { getCachedOcr, mergeOcrItems, setCachedOcr } from '../../pages/fanchart/ocrCache'
 
 function ValueChip({ color, label, value }) {
   const cls = color === 'green'
@@ -258,7 +259,7 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
   }, [imageUrl])
 
   useEffect(() => {
-    setOcrItems([])
+    setOcrItems(getCachedOcr(imageUrl))
     setOcrError(null)
     setOcrRegion(null)
     setOcrRegionMode(false)
@@ -267,6 +268,7 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
 
   const naturalW = dims.w || cal?.image_width || 0
   const naturalH = dims.h || cal?.image_height || 0
+  const hasCal = Boolean(cal)
 
   const runOcr = async (region = null) => {
     if (!imageUrl || ocrLoading) return
@@ -276,8 +278,10 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
       const res = await selectionApi.fanChartOcr(imageUrl, region)
       if (!res?.ok) {
         const code = res?.data?.error?.code || res?.data?.code
-        if (code === 'OCR_UNAVAILABLE' || res?.status === 404 || res?.status === 503) {
+        if (code === 'OCR_UNAVAILABLE' || res?.status === 503) {
           setOcrError('OCR на сервере недоступен (нужен tesseract-ocr + tesseract-ocr-rus). Обратитесь к администратору деплоя.')
+        } else if (res?.status === 404) {
+          setOcrError('На этом бэкенде ещё нет OCR-эндпоинта /fan-charts/ocr/ — не выкатан бэкенд с OCR (нужен коммит 4cd6c55 или новее).')
         } else if (code === 'INVALID_IMAGE') {
           setOcrError('Сервер не принял изображение для OCR (PNG/JPEG/WebP).')
         } else {
@@ -288,7 +292,9 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
       }
       const payload = res.data?.data ?? res.data
       const items = Array.isArray(payload?.items) ? payload.items : []
-      setOcrItems(items)
+      const merged = region ? mergeOcrItems(ocrItems, items) : items
+      setOcrItems(merged)
+      if (merged.length) setCachedOcr(imageUrl, merged)
       setOcrAutoInfo(null)
       if (!items.length) {
         setOcrError(region
@@ -298,7 +304,7 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
         // Автопоиск: значения, чьи подписи пересекаются с линиями калибровки.
         const current = calRef.current || cal
         if (current) {
-          const cans = buildOcrCandidates(items, current.plot_px)
+          const cans = buildOcrCandidates(merged, current.plot_px)
           const matched = matchCalibrationLines(current, cans)
           const next = applyMatchedValues(current, matched)
           if (next !== current) setCal(withDerivedRefs(next))
@@ -314,15 +320,24 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
   }
 
   useEffect(() => {
-    if (!(naturalW > 0 && naturalH > 0)) return
-    const vp = viewportRef.current
-    const vw = Math.max(280, (vp?.clientWidth || 900) - 32)
-    const vh = Math.max(260, Math.min(1000, window.innerHeight * 0.68))
-    const fit = Math.min(vw / naturalW, vh / naturalH, 1)
-    setBaseSize({ w: naturalW * fit, h: naturalH * fit })
-    setZoom(1)
-    if (vp) { vp.scrollLeft = 0; vp.scrollTop = 0 }
-  }, [naturalW, naturalH])
+    if (!(naturalW > 0 && naturalH > 0)) return undefined
+    const computeFit = () => {
+      const vp = viewportRef.current
+      const vw = Math.max(280, (vp?.clientWidth || (window.innerWidth - 80)) - 32)
+      const vh = Math.max(220, (vp?.clientHeight || window.innerHeight * 0.45) - 32)
+      const fit = Math.min(vw / naturalW, vh / naturalH, 1)
+      setBaseSize({ w: naturalW * fit, h: naturalH * fit })
+      setZoom(1)
+      if (vp) { vp.scrollLeft = 0; vp.scrollTop = 0 }
+    }
+    computeFit()
+    // Не используем ResizeObserver на вьюпорте: при zoom>1 появляются
+    // полосы прокрутки, меняют clientWidth/Height и сбрасывали бы zoom на 100%.
+    window.addEventListener('resize', computeFit)
+    return () => {
+      window.removeEventListener('resize', computeFit)
+    }
+  }, [naturalW, naturalH, hasCal])
 
   const applyZoom = (nextZoom, anchorClientX, anchorClientY) => {
     const clamped = Math.max(1, Math.min(10, nextZoom))
@@ -359,7 +374,6 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     applyZoom(zoom * factor, e.clientX, e.clientY)
   }
 
-  const hasCal = Boolean(cal)
   useEffect(() => {
     const vp = viewportRef.current
     if (!vp) return undefined
@@ -681,7 +695,7 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
   const dispH = baseSize.h * zoom
 
   const zoomToolbar = (
-    <div className="flex items-center gap-2 flex-wrap text-xs text-gray-500 dark:text-gray-400">
+    <div className="flex shrink-0 items-center gap-2 flex-wrap text-xs text-gray-500 dark:text-gray-400">
       <button
         type="button"
         onClick={() => applyZoom(zoom / 1.25)}
@@ -715,7 +729,7 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
           <div
             ref={viewportRef}
             className="overflow-auto border border-gray-200 dark:border-gray-700 rounded bg-neutral-50 dark:bg-neutral-900"
-            style={{ maxHeight: '66vh' }}
+            style={{ maxHeight: '60vh' }}
             onMouseDown={handleViewportMouseDown}
           >
             <div className="flex items-start justify-center p-4" style={{ minWidth: dispW + 32 }}>
@@ -746,30 +760,10 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     { kind: 'y-top', px: cal.plot_px.top, opacity: 0.55, isStep: false },
   ]
 
-  return (
-    <Modal title="Калибровка подложки" onClose={onClose} fullscreen scrollBody>
-      <div className="space-y-4">
-        <p className="text-xs text-gray-500 dark:text-gray-400">
-          По каждой оси три линии: две внешние задают габариты поля графика на картинке
-          (верхняя граница может быть не подписана — она вычислится сама), а средняя ставится
-          на следующую линию сетки. Внизу введите нижнюю границу оси и значение следующей
-          линии (например, X: 5 и 6; Y: 400 и 500). Тяните за линию или кружок; Alt временно
-          отключает привязку к линиям изображения.
-        </p>
-        <div className="flex flex-wrap items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
-          <label className="flex items-center gap-1.5">
-            <input
-              type="checkbox"
-              checked={snapEnabled}
-              onChange={e => setSnapEnabled(e.target.checked)}
-            />
-            привязка к линиям изображения
-          </label>
-          <span className="text-[11px] text-gray-400">
-            {pixelsLoading ? 'анализ линий…' : 'зелёные — X (2 внешние + шаг), синие — Y (2 внешние + шаг)'}
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+  const footerContent = (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">X:</span>
             <ValueChip color="green" label="нижн" value={fmt(cal.x.lower_value)} />
@@ -783,6 +777,122 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
             <ValueChip color="blue" label="верх ≈" value={fmt(computed.yMax)} />
           </div>
         </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={resetCalibration}
+            className="text-sm border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 px-4 py-1.5 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-800"
+          >
+            Сбросить
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-sm border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 px-4 py-1.5 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-800"
+          >
+            Отмена
+          </button>
+          <button
+            type="button"
+            onClick={handleApply}
+            className="text-sm bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded-lg"
+          >
+            Применить
+          </button>
+        </div>
+      </div>
+      {error && <div className="text-xs text-red-600">{error}</div>}
+    </div>
+  )
+
+  return (
+    <Modal
+      title="Калибровка подложки"
+      onClose={onClose}
+      fullscreen
+      scrollBody
+      footer={footerContent}
+      bodyClassName="flex-1 min-h-0 overflow-hidden"
+    >
+      <div className="h-full min-h-0 flex flex-col md:flex-row">
+        <aside className="w-full md:w-[360px] shrink-0 min-h-0 max-h-[45vh] md:max-h-none overflow-y-auto
+          border-b md:border-b-0 md:border-r border-gray-200 dark:border-gray-700
+          bg-gray-50/70 dark:bg-neutral-950/40 p-4 space-y-4">
+          <p className="text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+            По каждой оси три линии: две внешние задают габариты поля графика на картинке
+            (верхняя граница может быть не подписана — она вычислится сама), а средняя ставится
+            на следующую линию сетки. Введите нижнюю границу оси и значение следующей линии.
+            Тяните за линию или кружок; Alt временно отключает привязку.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={snapEnabled}
+                onChange={e => setSnapEnabled(e.target.checked)}
+              />
+              привязка к линиям изображения
+            </label>
+            <span className="text-[11px] text-gray-400">
+              {pixelsLoading ? 'анализ линий…' : 'зелёные — X (2 внешние + шаг), синие — Y (2 внешние + шаг)'}
+            </span>
+          </div>
+
+        <div className="space-y-3">
+          {['x', 'y'].map(axis => {
+            const cfg = cal[axis]
+            const isX = axis === 'x'
+            const step = isX ? computed.xStep : computed.yStep
+            const maxVal = isX ? computed.xMax : computed.yMax
+            return (
+              <div key={axis} className="p-3 rounded-lg border border-gray-200 dark:border-gray-700 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-gray-600 dark:text-gray-300">
+                    Ось {isX ? 'X' : 'Y'}
+                  </span>
+                  <div className="flex gap-1">
+                    {[['log', 'Лог'], ['linear', 'Линейная']].map(([val, label]) => (
+                      <button key={val} type="button"
+                        onClick={() => setScaleType(axis, val)}
+                        className={`text-[11px] px-2 py-1 rounded border transition-colors
+                          ${cfg.scale_type === val
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
+                            : 'border-gray-200 dark:border-gray-700 text-gray-500'}`}
+                      >{label}</button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-end gap-3">
+                  <NumericField
+                    label="Нижняя граница оси"
+                    value={cfg.lower_value}
+                    onChange={v => setAxisValue(axis, 'lower_value', v)}
+                  />
+                  <NumericField
+                    label="Следующее значение (шаг)"
+                    value={cfg.next_value}
+                    onChange={v => setAxisValue(axis, 'next_value', v)}
+                  />
+                </div>
+                <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Шаг: {cfg.scale_type === 'log' ? `×${fmt(step)}` : fmt(step)} · Верхняя граница (авто): {fmt(maxVal)}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        {gridWarnings.length > 0 && (
+          <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20
+                          border border-amber-300 dark:border-amber-700 rounded px-3 py-2 space-y-0.5">
+            {gridWarnings.map(w => <div key={w}>{w}</div>)}
+            <div className="text-[11px] text-amber-600 dark:text-amber-400">
+              Масштаб и верхняя граница будут неверными, а подложка не совпадёт с осями графика.
+              Включите привязку и поставьте среднюю линию точно на следующую линию сетки.
+            </div>
+          </div>
+        )}
 
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -907,23 +1017,13 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
             </details>
           )}
         </div>
+        </aside>
 
-        {gridWarnings.length > 0 && (
-          <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20
-                          border border-amber-300 dark:border-amber-700 rounded px-3 py-2 space-y-0.5">
-            {gridWarnings.map(w => <div key={w}>{w}</div>)}
-            <div className="text-[11px] text-amber-600 dark:text-amber-400">
-              Масштаб и верхняя граница будут неверными, а подложка не совпадёт с осями графика.
-              Включите привязку и поставьте среднюю линию точно на следующую линию сетки.
-            </div>
-          </div>
-        )}
-
+        <section className="flex-1 min-w-0 min-h-0 flex flex-col gap-2 p-3">
         {zoomToolbar}
         <div
           ref={viewportRef}
-          className="overflow-auto border border-gray-200 dark:border-gray-700 rounded bg-neutral-50 dark:bg-neutral-900"
-          style={{ maxHeight: '66vh' }}
+          className="flex-1 min-h-0 overflow-auto border border-gray-200 dark:border-gray-700 rounded bg-neutral-50 dark:bg-neutral-900"
           onMouseDown={handleViewportMouseDown}
         >
           <div className="flex items-start justify-center p-4" style={{ minWidth: dispW + 32 }}>
@@ -1027,78 +1127,7 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
             </div>
           </div>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {['x', 'y'].map(axis => {
-            const cfg = cal[axis]
-            const isX = axis === 'x'
-            const step = isX ? computed.xStep : computed.yStep
-            const maxVal = isX ? computed.xMax : computed.yMax
-            return (
-              <div key={axis} className="p-3 rounded-lg border border-gray-200 dark:border-gray-700 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-gray-600 dark:text-gray-300">
-                    Ось {isX ? 'X' : 'Y'}
-                  </span>
-                  <div className="flex gap-1">
-                    {[['log', 'Лог'], ['linear', 'Линейная']].map(([val, label]) => (
-                      <button key={val} type="button"
-                        onClick={() => setScaleType(axis, val)}
-                        className={`text-[11px] px-2 py-1 rounded border transition-colors
-                          ${cfg.scale_type === val
-                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
-                            : 'border-gray-200 dark:border-gray-700 text-gray-500'}`}
-                      >{label}</button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-end gap-3">
-                  <NumericField
-                    label="Нижняя граница оси"
-                    value={cfg.lower_value}
-                    onChange={v => setAxisValue(axis, 'lower_value', v)}
-                  />
-                  <NumericField
-                    label="Следующее значение (шаг)"
-                    value={cfg.next_value}
-                    onChange={v => setAxisValue(axis, 'next_value', v)}
-                  />
-                </div>
-                <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Шаг: {cfg.scale_type === 'log' ? `×${fmt(step)}` : fmt(step)} · Верхняя граница (авто): {fmt(maxVal)}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-
-        {error && <div className="text-xs text-red-600">{error}</div>}
-
-        <div className="flex justify-between gap-2 pt-1">
-          <button
-            type="button"
-            onClick={resetCalibration}
-            className="text-sm border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 px-4 py-2 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-800"
-          >
-            Сбросить
-          </button>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="text-sm border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 px-4 py-2 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-800"
-            >
-              Отмена
-            </button>
-            <button
-              type="button"
-              onClick={handleApply}
-              className="text-sm bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg"
-            >
-              Применить
-            </button>
-          </div>
-        </div>
+        </section>
       </div>
     </Modal>
   )
