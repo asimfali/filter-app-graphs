@@ -111,6 +111,7 @@ export default function FanChartEditor({
   onPickOcrText = null,
   onPickOcrAt = null,
   onDuplicateCurve = null,
+  onCurveCopied = null,
   onCurveTranslated = null,
   onDeletePoint = null,
   chartKey = null,
@@ -310,22 +311,36 @@ export default function FanChartEditor({
   }
 
   const handleCurveMouseDown = (e, curve) => {
-    if (!editable || !(e.ctrlKey || e.metaKey) || e.button !== 0) return
-    if (!onDuplicateCurve || !onCurveTranslated) return
+    if (!editable || e.button !== 0) return
+    const isCopy = e.ctrlKey || e.metaKey
+    if (isCopy) {
+      if (!onDuplicateCurve || !onCurveTranslated) return
+    } else {
+      if (editTool !== 'move' || !onCurveTranslated) return
+    }
     if (isCurveLocked(curve)) return
     e.preventDefault()
     e.stopPropagation()
-    const copy = onDuplicateCurve(curve.id)
-    if (!copy) return
+    const target = isCopy ? onDuplicateCurve(curve.id) : curve
+    if (!target) return
+    const sourcePoints = target.points || []
     const startX = e.clientX
     const startY = e.clientY
     let moved = false
-    setCurveDrag({ id: copy.id, dx: 0, dy: 0 })
+    setCurveDrag({ id: target.id, dx: 0, dy: 0 })
     const onMove = (ev) => {
       const dx = ev.clientX - startX
       const dy = ev.clientY - startY
-      if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) moved = true
-      setCurveDrag({ id: copy.id, dx, dy })
+      if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+        if (!moved) {
+          moved = true
+          if (!isCopy) {
+            onBeforeEdit?.()
+            onCurveClick?.(curve.id)
+          }
+        }
+      }
+      setCurveDrag({ id: target.id, dx, dy })
     }
     const onUp = (ev) => {
       window.removeEventListener('mousemove', onMove)
@@ -333,10 +348,13 @@ export default function FanChartEditor({
       const dx = ev.clientX - startX
       const dy = ev.clientY - startY
       setCurveDrag(null)
-      if (!moved) return
-      const { xScale, yScale } = getCurveScales(copy.curve_type)
+      if (!moved) {
+        if (isCopy) onCurveCopied?.(target)
+        return
+      }
+      const { xScale, yScale } = getCurveScales(target.curve_type)
       if (!xScale || !yScale) return
-      const nextPoints = (copy.points || []).map(p => {
+      const nextPoints = sourcePoints.map(p => {
         const nx = xScale.invert(xScale(p.x) + dx)
         const ny = yScale.invert(yScale(p.y) + dy)
         return {
@@ -347,7 +365,7 @@ export default function FanChartEditor({
       })
       const patches = []
       ;(annotations || []).forEach(a => {
-        if (String(a.curve_id) !== String(copy.id)) return
+        if (String(a.curve_id) !== String(target.id)) return
         const upd = {}
         if (a.point_index == null && a.anchor) {
           const ax = xScale.invert(xScale(a.anchor.x) + dx)
@@ -365,7 +383,8 @@ export default function FanChartEditor({
         }
         if (Object.keys(upd).length) patches.push({ id: a.id, ...upd })
       })
-      onCurveTranslated(copy.id, nextPoints, patches)
+      onCurveTranslated(target.id, nextPoints, patches)
+      if (isCopy) onCurveCopied?.(target)
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
@@ -672,51 +691,78 @@ export default function FanChartEditor({
             const opacity = (layerCfg.opacity ?? 1) * (activeCurveId && !isActive ? 0.35 : 1)
 
             const isDraggingCopy = curveDrag && String(curveDrag.id) === String(curve.id)
+            const curveInterpolation = curve.interpolation === 'linear' ? curveLinear : curveMonotoneX
+            const curveInteractionHandlers = {
+              onMouseDown: (e) => handleCurveMouseDown(e, curve),
+              onClick: () => onCurveClick?.(curve.id),
+              onDoubleClick: (e) => {
+                if (!editable || locked || !onInsertPoint) return
+                e.stopPropagation()
+                const pos = clientToPlot(e.clientX, e.clientY)
+                if (!pos) return
+                const x = +xScale.invert(pos.sx).toFixed(3)
+                const y = +yScale.invert(pos.sy).toFixed(1)
+                if (x > 0 && y > 0) onInsertPoint(curve.id, { x, y })
+              },
+              onMouseEnter: (e) => {
+                setHoveredCurve(curve.id)
+                const rect = svgRef.current?.getBoundingClientRect()
+                if (rect) {
+                  setCurveTooltip({
+                    label: curve.label || LAYER_LABELS[curve.curve_type] || curve.curve_type,
+                    color,
+                    x: e.clientX - rect.left,
+                    y: e.clientY - rect.top - 10,
+                  })
+                }
+              },
+              onMouseLeave: () => {
+                setHoveredCurve(null)
+                setCurveTooltip(null)
+              },
+            }
             return (
               <g key={curve.id ?? ci}
                 transform={isDraggingCopy ? `translate(${curveDrag.dx},${curveDrag.dy})` : undefined}>
                 {sorted.length >= 2 && (
-                  <LinePath
-                    data={sorted}
-                    x={d => xScale(d.x)}
-                    y={d => yScale(d.y)}
-                    curve={curve.interpolation === 'linear' ? curveLinear : curveMonotoneX}
-                    stroke={color}
-                    strokeWidth={
-                      curve.curve_type === 'PRESSURE' ? 2.5 :
-                        curve.curve_type === 'EFFICIENCY' ? 0.8 : 1.5
-                    }
-                    fill="none"
-                    opacity={opacity}
-                    onMouseDown={(e) => handleCurveMouseDown(e, curve)}
-                    onClick={() => onCurveClick?.(curve.id)}
-                    onDoubleClick={(e) => {
-                      if (!editable || locked || !onInsertPoint) return
-                      e.stopPropagation()
-                      const pos = clientToPlot(e.clientX, e.clientY)
-                      if (!pos) return
-                      const x = +xScale.invert(pos.sx).toFixed(3)
-                      const y = +yScale.invert(pos.sy).toFixed(1)
-                      if (x > 0 && y > 0) onInsertPoint(curve.id, { x, y })
-                    }}
-                    style={{ cursor: 'pointer' }}
-                    onMouseEnter={(e) => {
-                      setHoveredCurve(curve.id)
-                      const rect = svgRef.current?.getBoundingClientRect()
-                      if (rect) {
-                        setCurveTooltip({
-                          label: curve.label || LAYER_LABELS[curve.curve_type] || curve.curve_type,
-                          color,
-                          x: e.clientX - rect.left,
-                          y: e.clientY - rect.top - 10,
-                        })
+                  <>
+                    <LinePath
+                      data={sorted}
+                      x={d => xScale(d.x)}
+                      y={d => yScale(d.y)}
+                      curve={curveInterpolation}
+                      stroke={color}
+                      strokeWidth={
+                        curve.curve_type === 'PRESSURE' ? 2.5 :
+                          curve.curve_type === 'EFFICIENCY' ? 0.8 : 1.5
                       }
-                    }}
-                    onMouseLeave={() => {
-                      setHoveredCurve(null)
-                      setCurveTooltip(null)
-                    }}
-                  />
+                      fill="none"
+                      opacity={opacity}
+                      style={{ cursor: 'pointer' }}
+                      {...curveInteractionHandlers}
+                    />
+                    {/* Невидимый широкий контур: попасть по тонкой кривой для выбора и Ctrl+переноса */}
+                    <LinePath
+                      data={sorted}
+                      x={d => xScale(d.x)}
+                      y={d => yScale(d.y)}
+                      curve={curveInterpolation}
+                    >
+                      {({ path }) => (
+                        <path
+                          d={path(sorted) || ''}
+                          stroke="transparent"
+                          strokeWidth={16}
+                          strokeLinecap="round"
+                          fill="none"
+                          pointerEvents="stroke"
+                          style={{ cursor: 'pointer' }}
+                          data-curve-hit-area={curve.id ?? ci}
+                          {...curveInteractionHandlers}
+                        />
+                      )}
+                    </LinePath>
+                  </>
                 )}
                 {editable && !locked && (curve.points || []).map((pt, pi) => (
                   <DraggablePoint

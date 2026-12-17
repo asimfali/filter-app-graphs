@@ -147,6 +147,25 @@ describe('FanChartPage — создание графика и добавлени
         expect(stub.dataset.editTool).toBe('add');
         expect(stub.dataset.activeCurve).not.toBe('');
     });
+
+    it('AddCurveModal: Enter добавляет кривую, Escape закрывает модалку', async () => {
+        const user = userEvent.setup();
+        render(<FanChartPage />);
+        await user.click(screen.getByText('+ Новый график'));
+        await user.click(screen.getByText('Создать'));
+        await screen.findByTestId('fan-chart-editor-stub');
+        await user.click(screen.getAllByText('Редактор')[1]);
+
+        await user.click(screen.getByText('+ Кривая'));
+        await user.type(screen.getByPlaceholderText('n=2750 об/мин'), 'n1{enter}');
+        expect((await screen.findByTestId('fan-chart-editor-stub')).dataset.curves).toBe('1');
+        expect(screen.queryByText('Добавить кривую')).not.toBeInTheDocument();
+
+        await user.click(screen.getByText('+ Кривая'));
+        expect(screen.getByText('Добавить кривую')).toBeInTheDocument();
+        await user.keyboard('{Escape}');
+        expect(screen.queryByText('Добавить кривую')).not.toBeInTheDocument();
+    });
 });
 
 describe('FanChartPage — сохранение', () => {

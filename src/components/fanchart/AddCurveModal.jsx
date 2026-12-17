@@ -1,5 +1,5 @@
 /* eslint-disable react/prop-types */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CURVE_TYPE_LABELS } from '../common/FanChartEditor'
 import Modal from '../common/Modal'
 import Field from './Field'
@@ -16,6 +16,16 @@ export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRES
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
 
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
   const handleAdd = () => {
     if (!form.label.trim()) return
     onAdd({
@@ -31,9 +41,17 @@ export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRES
     onClose()
   }
 
+  const handleKeyDown = (e) => {
+    if (e.key !== 'Enter') return
+    const target = e.target
+    if (target?.tagName !== 'INPUT' || target.type === 'color') return
+    e.preventDefault()
+    handleAdd()
+  }
+
   return (
     <Modal title="Добавить кривую" onClose={onClose} maxWidth="sm">
-      <div className="space-y-4">
+      <div className="space-y-4" onKeyDown={handleKeyDown}>
         {/* Тип кривой */}
         <div className="space-y-1.5">
           <label className="text-xs text-gray-500">Тип кривой</label>

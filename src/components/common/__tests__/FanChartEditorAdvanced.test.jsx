@@ -121,13 +121,15 @@ describe('FanChartEditor — Ctrl+drag копирование кривой', () 
     }
     const onDuplicateCurve = vi.fn(() => copy)
     const onCurveTranslated = vi.fn()
-    const { container } = setup({ onDuplicateCurve, onCurveTranslated })
+    const onCurveCopied = vi.fn()
+    const { container } = setup({ onDuplicateCurve, onCurveTranslated, onCurveCopied })
     const path = container.querySelector('path.visx-linepath')
     fireEvent.mouseDown(path, { button: 0, ctrlKey: true, clientX: 100, clientY: 100 })
     expect(onDuplicateCurve).toHaveBeenCalledWith('p1')
     fireEvent.mouseMove(window, { clientX: 140, clientY: 120 })
     fireEvent.mouseUp(window, { clientX: 140, clientY: 120 })
     expect(onCurveTranslated).toHaveBeenCalledTimes(1)
+    expect(onCurveCopied).toHaveBeenCalledWith(copy)
     const [id, points] = onCurveTranslated.mock.calls[0]
     expect(id).toBe('p1_copy')
     expect(points).toHaveLength(3)
@@ -135,6 +137,68 @@ describe('FanChartEditor — Ctrl+drag копирование кривой', () 
     expect(points[1].x).toBeGreaterThan(copy.points[1].x)
     expect(points[1].y).toBeLessThan(copy.points[1].y)
     vi.restoreAllMocks()
+  })
+
+  it('drag выделенной кривой без Ctrl переносит её и записывает историю один раз', () => {
+    const onDuplicateCurve = vi.fn()
+    const onCurveTranslated = vi.fn()
+    const onBeforeEdit = vi.fn()
+    const onCurveClick = vi.fn()
+    const { container } = setup({
+      activeCurveId: 'p1',
+      onDuplicateCurve,
+      onCurveTranslated,
+      onBeforeEdit,
+      onCurveClick,
+    })
+    const path = container.querySelector('path.visx-linepath')
+    fireEvent.mouseDown(path, { button: 0, clientX: 100, clientY: 100 })
+    expect(onDuplicateCurve).not.toHaveBeenCalled()
+    fireEvent.mouseMove(window, { clientX: 110, clientY: 105 })
+    fireEvent.mouseMove(window, { clientX: 140, clientY: 120 })
+    expect(onBeforeEdit).toHaveBeenCalledTimes(1)
+    expect(onCurveClick).toHaveBeenCalledWith('p1')
+    fireEvent.mouseUp(window, { clientX: 140, clientY: 120 })
+    expect(onCurveTranslated).toHaveBeenCalledTimes(1)
+    const [id, points] = onCurveTranslated.mock.calls[0]
+    expect(id).toBe('p1')
+    expect(points).toHaveLength(3)
+    expect(points[1].x).toBeGreaterThan(pressure.points[1].x)
+    expect(points[1].y).toBeLessThan(pressure.points[1].y)
+  })
+
+  it('в режиме добавления точки drag по кривой не переносит её', () => {
+    const onCurveTranslated = vi.fn()
+    const { container } = setup({
+      activeCurveId: 'p1',
+      editTool: 'add',
+      onCurveTranslated,
+    })
+    const path = container.querySelector('path.visx-linepath')
+    fireEvent.mouseDown(path, { button: 0, clientX: 100, clientY: 100 })
+    fireEvent.mouseMove(window, { clientX: 140, clientY: 120 })
+    fireEvent.mouseUp(window, { clientX: 140, clientY: 120 })
+    expect(onCurveTranslated).not.toHaveBeenCalled()
+  })
+
+  it('у каждой кривой есть широкий невидимый контур для Ctrl+drag', () => {
+    const copy = {
+      id: 'p1_copy', curve_type: 'PRESSURE', label: 'n=100',
+      points: [{ x: 2, y: 10 }, { x: 5, y: 30 }, { x: 8, y: 60 }],
+    }
+    const onDuplicateCurve = vi.fn(() => copy)
+    const onCurveTranslated = vi.fn()
+    const { container } = setup({ onDuplicateCurve, onCurveTranslated })
+    const hitAreas = container.querySelectorAll('[data-curve-hit-area]')
+    expect(hitAreas).toHaveLength(2)
+    hitAreas.forEach(el => {
+      expect(Number(el.getAttribute('stroke-width'))).toBeGreaterThanOrEqual(12)
+      expect(el.getAttribute('pointer-events')).toBe('stroke')
+      expect(el.getAttribute('stroke')).toBe('transparent')
+    })
+    fireEvent.mouseDown(hitAreas[0], { button: 0, ctrlKey: true, clientX: 100, clientY: 100 })
+    expect(onDuplicateCurve).toHaveBeenCalledWith('p1')
+    fireEvent.mouseUp(window, { clientX: 100, clientY: 100 })
   })
 })
 
