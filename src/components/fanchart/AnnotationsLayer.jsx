@@ -1,5 +1,6 @@
 /* eslint-disable react/prop-types */
 import { useEffect, useRef } from 'react'
+import CurveLabelText from './CurveLabelText'
 import { clampToDomain, getLayerAxes, resolveAnnotationAnchor } from '../../pages/fanchart/chartMath'
 
 function AnnotationItem({
@@ -100,7 +101,7 @@ function AnnotationItem({
         fill={color}
         dominantBaseline="middle"
       >
-        {text}
+        <CurveLabelText text={text} fontSize={fontSize} />
       </text>
     </g>
   )

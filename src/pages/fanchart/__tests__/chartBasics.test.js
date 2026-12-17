@@ -3,6 +3,13 @@ import {
   createDefaultCalibration,
   defaultLayerSettings,
   defaultPrimaryAxes,
+  ensureCurveLabel,
+  ensureCurvePrefix,
+  formatCurveLabel,
+  getCurveLabelPlaceholder,
+  getLayerLineWidth,
+  getLayerPrefix,
+  getLayerSuffix,
   normalizeAnnotations,
   normalizeAxes,
   normalizeCalibration,
@@ -62,6 +69,42 @@ describe('chartConfig — нормализация', () => {
     expect(ls.layers.EFFICIENCY).toMatchObject({ visible: false, locked: true, opacity: 1 })
     expect(ls.layers.PRESSURE.visible).toBe(true)
     expect(defaultLayerSettings().order).toHaveLength(5)
+  })
+
+  it('дефолтные префиксы слоёв и автоподстановка в метку', () => {
+    expect(getLayerPrefix('PRESSURE')).toBe('n=')
+    expect(getLayerPrefix('POWER')).toBe('Nу=')
+    expect(getLayerPrefix('EFFICIENCY')).toBe('η=')
+    expect(getLayerPrefix('TIP_SPEED')).toBe('u=')
+    expect(getLayerPrefix('NETWORK')).toBe('')
+    expect(getCurveLabelPlaceholder('POWER')).toBe('Nу=0,55 кВт')
+
+    expect(ensureCurvePrefix('', 'PRESSURE')).toBe('n=')
+    expect(ensureCurvePrefix('2900', 'PRESSURE')).toBe('n=2900')
+    expect(ensureCurvePrefix('n=2900', 'PRESSURE')).toBe('n=2900')
+    expect(ensureCurvePrefix('N=0,55 кВт', 'POWER')).toBe('Nу=0,55 кВт')
+    expect(ensureCurvePrefix('0,55 кВт', 'POWER')).toBe('Nу=0,55 кВт')
+    expect(ensureCurvePrefix('Своя метка', 'PRESSURE')).toBe('Своя метка')
+
+    expect(getLayerSuffix('POWER')).toBe('кВт')
+    expect(getLayerSuffix('PRESSURE')).toBe('об/мин')
+    expect(ensureCurveLabel('2900', 'PRESSURE')).toBe('n=2900 об/мин')
+    expect(ensureCurveLabel('n=2750 об/мин', 'PRESSURE')).toBe('n=2750 об/мин')
+    expect(ensureCurveLabel('0,55', 'POWER')).toBe('Nу=0,55 кВт')
+    expect(ensureCurveLabel('Nу=0,55 кВт', 'POWER')).toBe('Nу=0,55 кВт')
+    const custom = normalizeLayerSettings({
+      layers: { POWER: { prefix: 'N=', suffix: 'кВт', line_width: 4.5 } },
+    })
+    expect(getLayerSuffix('POWER', custom)).toBe('кВт')
+    expect(ensureCurveLabel('0,55', 'POWER', custom)).toBe('N=0,55 кВт')
+    expect(getLayerLineWidth('POWER', custom)).toBe(4.5)
+    expect(getLayerLineWidth('POWER')).toBe(2.5)
+
+    expect(defaultLayerSettings().layers.POWER.prefix).toBe('Nу=')
+    expect(defaultLayerSettings().layers.POWER.suffix).toBe('кВт')
+    expect(defaultLayerSettings().layers.POWER.line_width).toBe(2.5)
+    expect(normalizeLayerSettings({ layers: { POWER: { prefix: 'N=' } } }).layers.POWER.prefix).toBe('N=')
+    expect(formatCurveLabel({ curve_type: 'POWER', param_value: 0.55 })).toBe('Nу=0,55 кВт')
   })
 
   it('аннотации нормализуются и получают дефолты', () => {

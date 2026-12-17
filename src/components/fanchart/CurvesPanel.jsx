@@ -1,5 +1,11 @@
 /* eslint-disable react/prop-types */
-import { CURVE_TYPE_ORDER, LAYER_LABELS } from '../../pages/fanchart/chartConfig'
+import {
+  CURVE_TYPE_ORDER,
+  LAYER_LABELS,
+  ensureCurveLabel,
+  getCurveLabelPlaceholder,
+  getLayerPrefix,
+} from '../../pages/fanchart/chartConfig'
 
 export default function CurvesPanel({
   curves = [],
@@ -144,8 +150,24 @@ export default function CurvesPanel({
               type="text"
               value={activeCurve.label || ''}
               onChange={e => onCurveUpdate?.(activeCurve.id, { label: e.target.value })}
+              onFocus={() => {
+                const prefix = getLayerPrefix(activeCurve.curve_type, layerSettings)
+                if (!activeCurve.label && prefix) {
+                  onCurveUpdate?.(activeCurve.id, { label: prefix })
+                }
+              }}
+              onBlur={() => {
+                const normalized = ensureCurveLabel(
+                  activeCurve.label || '',
+                  activeCurve.curve_type,
+                  layerSettings,
+                )
+                if (normalized !== (activeCurve.label || '')) {
+                  onCurveUpdate?.(activeCurve.id, { label: normalized })
+                }
+              }}
               disabled={layerLocked}
-              placeholder="Метка кривой"
+              placeholder={getCurveLabelPlaceholder(activeCurve.curve_type)}
               className="text-xs bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1 flex-1 min-w-24 text-gray-700 dark:text-gray-300"
             />
             {backgroundImage ? (

@@ -18,6 +18,7 @@ import ChartInfoModal from '../../components/fanchart/ChartInfoModal'
 import CurveNameModal from '../../components/fanchart/CurveNameModal'
 import { selectionApi } from '../../api/selection'
 import { getPrimaryAxes } from './chartMath'
+import { ensureCurveLabel, getCurveLabelPlaceholder } from './chartConfig'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
 
 export default function FanChartEditorPanel({ editor }) {
@@ -337,7 +338,11 @@ export default function FanChartEditorPanel({ editor }) {
                     onCurveUpdate={editor.handleCurveUpdate}
                     onCopyCurve={editor.handleCopyCurve}
                     onPasteCurve={editor.pasteCurveFromClipboard}
-                    onDuplicateCurve={editor.handleDuplicateCurve}
+                    onDuplicateCurve={(curveId) => {
+                      const copy = editor.handleDuplicateCurve(curveId)
+                      if (copy?.id != null) setNamingCurveId(copy.id)
+                      return copy
+                    }}
                     onDeleteCurve={editor.handleDeleteCurve}
                     onAddCurve={() => editor.setShowAddCurve(true)}
                     onSelectLayer={editor.handleSelectLayer}
@@ -603,10 +608,20 @@ export default function FanChartEditorPanel({ editor }) {
       {namingCurve && (
         <CurveNameModal
           key={String(namingCurve.id)}
-          initialName={namingCurve.label || ''}
+          initialName={ensureCurveLabel(
+            namingCurve.label || '',
+            namingCurve.curve_type,
+            editor.layerSettings,
+          )}
+          placeholder={getCurveLabelPlaceholder(namingCurve.curve_type)}
           onSave={(label) => {
-            if (label !== (namingCurve.label || '')) {
-              editor.handleCurveUpdate(namingCurve.id, { label })
+            const normalized = ensureCurveLabel(
+              label,
+              namingCurve.curve_type,
+              editor.layerSettings,
+            )
+            if (normalized !== (namingCurve.label || '')) {
+              editor.handleCurveUpdate(namingCurve.id, { label: normalized })
             }
           }}
           onClose={() => setNamingCurveId(null)}

@@ -20,6 +20,91 @@ export const DEFAULT_LAYER_COLORS = {
   NETWORK: '#6b7280',
 }
 
+// Дефолтные префиксы меток кривых по слоям. Метка хранит их как обычный
+// текст (например, «Nу=0,55 кВт»), на графике «у» рисуется нижним индексом.
+export const DEFAULT_LAYER_PREFIXES = {
+  PRESSURE: 'n=',
+  EFFICIENCY: 'η=',
+  POWER: 'Nу=',
+  TIP_SPEED: 'u=',
+  NETWORK: '',
+}
+
+// Дефолтные суффиксы (единицы) меток по слоям; в поле метки дописываются
+// через пробел, если их там ещё нет. Настраиваются в панели слоёв.
+export const DEFAULT_LAYER_SUFFIXES = {
+  PRESSURE: 'об/мин',
+  EFFICIENCY: '',
+  POWER: 'кВт',
+  TIP_SPEED: 'м/с',
+  NETWORK: '',
+}
+
+// Толщина линий слоя по умолчанию (px), настраивается в панели слоёв.
+export const DEFAULT_LAYER_LINE_WIDTHS = {
+  PRESSURE: 3,
+  EFFICIENCY: 1.5,
+  POWER: 2.5,
+  TIP_SPEED: 2,
+  NETWORK: 2,
+}
+
+export const DEFAULT_LAYER_PLACEHOLDERS = {
+  PRESSURE: 'n=2750 об/мин',
+  EFFICIENCY: 'η=0,7',
+  POWER: 'Nу=0,55 кВт',
+  TIP_SPEED: 'u=36 м/с',
+  NETWORK: 'Метка кривой',
+}
+
+export function getLayerPrefix(curveType, layerSettings = null) {
+  const configured = layerSettings?.layers?.[curveType]?.prefix
+  if (typeof configured === 'string') return configured
+  return DEFAULT_LAYER_PREFIXES[curveType] ?? ''
+}
+
+export function getLayerSuffix(curveType, layerSettings = null) {
+  const configured = layerSettings?.layers?.[curveType]?.suffix
+  if (typeof configured === 'string') return configured.trim()
+  return DEFAULT_LAYER_SUFFIXES[curveType] ?? ''
+}
+
+export function getLayerLineWidth(curveType, layerSettings = null) {
+  const configured = Number(layerSettings?.layers?.[curveType]?.line_width)
+  if (Number.isFinite(configured) && configured > 0) {
+    return Math.max(0.5, Math.min(12, configured))
+  }
+  return DEFAULT_LAYER_LINE_WIDTHS[curveType] ?? 2
+}
+
+export function getCurveLabelPlaceholder(curveType) {
+  return DEFAULT_LAYER_PLACEHOLDERS[curveType] ?? 'Метка кривой'
+}
+
+export function ensureCurvePrefix(label, curveType, layerSettings = null) {
+  const prefix = getLayerPrefix(curveType, layerSettings)
+  const text = String(label ?? '').trim()
+  if (!prefix) return text
+  if (!text) return prefix
+  if (text.startsWith(prefix)) return text
+  // Старые подписи мощности вида N=... переводим в Nу=...
+  if (curveType === 'POWER' && /^N[yу]?=/.test(text)) {
+    return `${prefix}${text.slice(text.indexOf('=') + 1)}`
+  }
+  // Значение без префикса (начинается с цифры/минуса) — дописываем префикс.
+  if (/^[-+]?\d/.test(text)) return `${prefix}${text}`
+  return text
+}
+
+export function ensureCurveLabel(label, curveType, layerSettings = null) {
+  const prefix = getLayerPrefix(curveType, layerSettings)
+  const suffix = getLayerSuffix(curveType, layerSettings)
+  let text = ensureCurvePrefix(label, curveType, layerSettings)
+  if (!suffix || !text || text === prefix) return text
+  if (text.toLowerCase().endsWith(suffix.toLowerCase())) return text
+  return `${text} ${suffix}`
+}
+
 const VALID_SCALES = ['log', 'linear']
 const X_ORIENTATIONS = ['bottom', 'top']
 const Y_ORIENTATIONS = ['left', 'right']
@@ -55,6 +140,9 @@ export function defaultLayerSettings() {
       locked: false,
       opacity: 1,
       color: DEFAULT_LAYER_COLORS[type],
+      prefix: DEFAULT_LAYER_PREFIXES[type],
+      suffix: DEFAULT_LAYER_SUFFIXES[type],
+      line_width: DEFAULT_LAYER_LINE_WIDTHS[type],
     }])),
   }
 }
@@ -78,6 +166,11 @@ export function normalizeLayerSettings(raw) {
         locked: src.locked === true,
         opacity: Number.isFinite(Number(src.opacity)) ? Math.max(0, Math.min(1, Number(src.opacity))) : 1,
         color: typeof src.color === 'string' && src.color ? src.color : layers[type].color,
+        prefix: typeof src.prefix === 'string' ? src.prefix : layers[type].prefix,
+        suffix: typeof src.suffix === 'string' ? src.suffix : layers[type].suffix,
+        line_width: Number.isFinite(Number(src.line_width)) && Number(src.line_width) > 0
+          ? Math.max(0.5, Math.min(12, Number(src.line_width)))
+          : layers[type].line_width,
       }
     }
   }
@@ -427,7 +520,7 @@ export function formatCurveLabel(curve) {
       return `η=${value}`
     }
     if (curve.curve_type === 'POWER') {
-      return `N=${value} ${curve.param_unit || 'кВт'}`
+      return `Nу=${value} ${curve.param_unit || 'кВт'}`
     }
     if (curve.curve_type === 'TIP_SPEED') {
       return `u=${value} ${curve.param_unit || 'м/с'}`

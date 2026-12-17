@@ -3,11 +3,13 @@ import { useEffect, useState } from 'react'
 import { CURVE_TYPE_LABELS } from '../common/FanChartEditor'
 import Modal from '../common/Modal'
 import Field from './Field'
+import { ensureCurveLabel, getCurveLabelPlaceholder, getLayerPrefix } from '../../pages/fanchart/chartConfig'
 
 export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRESSURE' }) {
+  const initialType = CURVE_TYPE_LABELS[defaultCurveType] ? defaultCurveType : 'PRESSURE'
   const [form, setForm] = useState({
-    curve_type: CURVE_TYPE_LABELS[defaultCurveType] ? defaultCurveType : 'PRESSURE',
-    label: '',
+    curve_type: initialType,
+    label: getLayerPrefix(initialType),
     param_value: '',
     param_unit: '',
     interpolation: 'spline',
@@ -15,6 +17,20 @@ export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRES
   })
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
+
+  const handleTypeChange = (nextType) => {
+    setForm(f => {
+      const prevPrefix = getLayerPrefix(f.curve_type)
+      const nextPrefix = getLayerPrefix(nextType)
+      const label = f.label.trim() === '' || f.label === prevPrefix
+        ? nextPrefix
+        : f.label
+      return { ...f, curve_type: nextType, label }
+    })
+  }
+
+  const prefix = getLayerPrefix(form.curve_type)
+  const isLabelValid = Boolean(form.label.trim()) && form.label.trim() !== prefix
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -27,11 +43,11 @@ export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRES
   }, [onClose])
 
   const handleAdd = () => {
-    if (!form.label.trim()) return
+    if (!isLabelValid) return
     onAdd({
       id: `curve_${Date.now()}`,
       curve_type: form.curve_type,
-      label: form.label,
+      label: ensureCurveLabel(form.label, form.curve_type),
       param_value: form.param_value ? parseFloat(form.param_value) : null,
       param_unit: form.param_unit,
       interpolation: form.interpolation,
@@ -57,7 +73,7 @@ export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRES
           <label className="text-xs text-gray-500">Тип кривой</label>
           <select
             value={form.curve_type}
-            onChange={e => set('curve_type', e.target.value)}
+            onChange={e => handleTypeChange(e.target.value)}
             className="w-full text-sm rounded-lg border border-gray-200 dark:border-gray-700
                        bg-white dark:bg-neutral-800 text-gray-900 dark:text-white
                        px-3 py-2 focus:outline-none focus:border-blue-500"
@@ -68,8 +84,8 @@ export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRES
           </select>
         </div>
 
-        <Field label="Метка (напр. n=2750 об/мин)" value={form.label}
-          onChange={v => set('label', v)} placeholder="n=2750 об/мин" />
+        <Field label={`Метка (напр. ${getCurveLabelPlaceholder(form.curve_type)})`} value={form.label}
+          onChange={v => set('label', v)} placeholder={getCurveLabelPlaceholder(form.curve_type)} />
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Значение параметра" value={form.param_value}
@@ -129,7 +145,7 @@ export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRES
                        hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors">
             Отмена
           </button>
-          <button onClick={handleAdd} disabled={!form.label.trim()}
+          <button onClick={handleAdd} disabled={!isLabelValid}
             className="flex-1 text-sm bg-blue-600 hover:bg-blue-700 text-white
                        px-4 py-2 rounded-lg disabled:opacity-50 transition-colors">
             Добавить

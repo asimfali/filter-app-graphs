@@ -5,6 +5,7 @@ import Modal from '../common/Modal'
 export default function CurveNameModal({
   title = 'Имя скопированной кривой',
   initialName = '',
+  placeholder = 'n=2750 об/мин',
   onSave,
   onClose,
 }) {
@@ -52,7 +53,7 @@ export default function CurveNameModal({
                 handleSave()
               }
             }}
-            placeholder="n=2750 об/мин"
+            placeholder={placeholder}
             className="w-full text-sm rounded-lg border border-gray-200 dark:border-gray-700
                        bg-white dark:bg-neutral-800 text-gray-900 dark:text-white
                        px-3 py-2 focus:outline-none focus:border-blue-500"

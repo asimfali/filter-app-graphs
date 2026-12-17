@@ -4,6 +4,8 @@ import {
   defaultLayerSettings,
   defaultPrimaryAxes,
   createDefaultCalibration,
+  ensureCurveLabel,
+  getLayerPrefix,
   formatCurveLabel,
   normalizeAnnotations,
   normalizeAxes,
@@ -617,10 +619,13 @@ export default function useFanChartData() {
       // Если активная кривая не выбрана — создаём новую в выбранном слое.
       const id = tempId('curve_')
       const layerCount = (chartData || []).filter(c => c.curve_type === targetType).length
+      const prefix = getLayerPrefix(targetType, layerSettings)
       const newCurve = {
         id,
         curve_type: targetType,
-        label: `Кривая ${layerCount + 1}`,
+        label: prefix
+          ? ensureCurveLabel(`${prefix}${layerCount + 1}`, targetType, layerSettings)
+          : `Кривая ${layerCount + 1}`,
         param_value: null,
         param_unit: '',
         interpolation: 'spline',
@@ -1031,7 +1036,11 @@ export default function useFanChartData() {
 
   const handleCurveAdded = (curve) => {
     recordHistory()
-    setChartData(prev => [...(prev || []), curve])
+    const normalized = {
+      ...curve,
+      label: ensureCurveLabel(curve.label, curve.curve_type, layerSettings),
+    }
+    setChartData(prev => [...(prev || []), normalized])
     setActiveCurveId(curve.id)
     if (curve.curve_type) setActiveLayer(curve.curve_type)
     setEditTool('add')
