@@ -46,6 +46,17 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(document.querySelectorAll('path.visx-linepath')).toHaveLength(2)
   })
 
+  it('метка мощности Nу= рисует «у» нижним индексом', () => {
+    const powerCurve = {
+      id: 'w1', curve_type: 'POWER', label: 'Nу=0,55 кВт',
+      points: [{ x: 2, y: 10 }, { x: 5, y: 30 }, { x: 8, y: 60 }],
+    }
+    const { container } = setup({ curves: [pressure, powerCurve] })
+    const tspans = [...container.querySelectorAll('text tspan')]
+    expect(tspans.some(el => el.textContent === 'у')).toBe(true)
+    expect(container.textContent).toContain('Nу=0,55 кВт')
+  })
+
   it('скрытый слой не рисует кривые и точки', () => {
     const layerSettings = normalizeLayerSettings({
       layers: { PRESSURE: { visible: false } },
@@ -63,6 +74,87 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     const { container } = setup({ layerSettings })
     // остаются 3 точки кривой давления; у КПД 2 точки, но слой заблокирован
     expect(container.querySelectorAll('circle')).toHaveLength(3)
+  })
+
+  it('толщина линии кривой берётся из настроек слоя', () => {
+    const layerSettings = normalizeLayerSettings({
+      layers: { PRESSURE: { line_width: 4 } },
+    })
+    const { container } = setup({ curves: [pressure], layerSettings })
+    expect(container.querySelector('path.visx-linepath').getAttribute('stroke-width')).toBe('4')
+  })
+
+  it('метки кривых рендерятся вне clipPath сетки и не перехватывают мышь', () => {
+    const { container } = setup()
+    const labels = container.querySelector('[data-chart-labels]')
+    expect(labels).not.toBeNull()
+    expect(labels.getAttribute('pointer-events')).toBe('none')
+    expect(labels.closest('[clip-path]')).toBeNull()
+    expect(labels.textContent).toContain('n=100')
+    expect(labels.textContent).toContain('η=0.7')
+  })
+
+  it('пропорции поля по калибровке подложки сохраняются при скрытой подложке/в просмотре', () => {
+    const calibration = {
+      version: 1,
+      image_width: 200,
+      image_height: 200,
+      x: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: 200, value: 10 }] },
+      y: { scale_type: 'log', refs: [{ px: 0, value: 1 }, { px: 200, value: 100 }] },
+    }
+    const base = {
+      width: 700,
+      height: 500,
+      axes,
+      backgroundImage: '/media/bg.png',
+      backgroundCalibration: calibration,
+    }
+    const visible = render(<FanChartEditor {...base} backgroundVisible />)
+    const hidden = render(<FanChartEditor {...base} backgroundVisible={false} editable={false} />)
+    const plotWidth = (result) => Number(
+      result.container.querySelector('g[clip-path] rect[fill="transparent"]')?.getAttribute('width')
+      ?? result.container.querySelector('rect[fill="transparent"]')?.getAttribute('width'),
+    )
+    // У подложки 200x200 при данных 10x2 декады targetAspect=1:
+    // поле сужается с 595 до 420 и остаётся таким же без показа подложки.
+    expect(plotWidth(visible)).toBe(420)
+    expect(plotWidth(hidden)).toBe(420)
+    expect(hidden.container.querySelector('image')).toBeNull()
+  })
+
+  it('в режиме трассировки кривые не перехватывают мышь: нет выделения и перетаскивания', () => {
+    const onDuplicateCurve = vi.fn()
+    const onCurveTranslated = vi.fn()
+    const onCurveClick = vi.fn()
+    const { container } = setup({
+      traceMode: true,
+      traceAnchors: [],
+      onDuplicateCurve,
+      onCurveTranslated,
+      onCurveClick,
+    })
+    const content = container.querySelector('[data-chart-content]')
+    expect(content.getAttribute('pointer-events')).toBe('none')
+
+    // Широкий невидимый контур тоже должен отключаться — раньше он перехватывал
+    // клик по кривой даже при pointer-events: none у родительской группы.
+    const hitAreas = container.querySelectorAll('[data-curve-hit-area]')
+    expect(hitAreas.length).toBeGreaterThan(0)
+    hitAreas.forEach(el => {
+      expect(el.getAttribute('pointer-events')).toBe('none')
+    })
+    fireEvent.click(hitAreas[0], { clientX: 100, clientY: 100 })
+    expect(onCurveClick).not.toHaveBeenCalled()
+
+    const path = container.querySelector('path.visx-linepath')
+    expect(path.getAttribute('pointer-events')).toBe('none')
+    fireEvent.mouseDown(path, { button: 0, ctrlKey: true, clientX: 100, clientY: 100 })
+    expect(onDuplicateCurve).not.toHaveBeenCalled()
+
+    fireEvent.mouseDown(path, { button: 0, clientX: 100, clientY: 100 })
+    fireEvent.mouseMove(window, { clientX: 140, clientY: 120 })
+    fireEvent.mouseUp(window, { clientX: 140, clientY: 120 })
+    expect(onCurveTranslated).not.toHaveBeenCalled()
   })
 
   it('click в режиме трассировки отдаёт координаты по первичным осям', () => {

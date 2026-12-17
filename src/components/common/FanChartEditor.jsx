@@ -5,7 +5,8 @@ import { GridRows, GridColumns } from '@visx/grid'
 import { curveMonotoneX, curveLinear } from 'd3-shape'
 import ChartAxes from '../fanchart/ChartAxes'
 import AnnotationsLayer from '../fanchart/AnnotationsLayer'
-import { defaultLayerSettings, normalizeAxes, LAYER_LABELS } from '../../pages/fanchart/chartConfig'
+import CurveLabelText from '../fanchart/CurveLabelText'
+import { defaultLayerSettings, getLayerLineWidth, normalizeAxes, LAYER_LABELS } from '../../pages/fanchart/chartConfig'
 import {
   buildScale,
   calibrationAspectRatio,
@@ -157,7 +158,10 @@ export default function FanChartEditor({
   }, [rightMargin, resolvedAxes])
 
   const margin = useMemo(() => {
-    if (!backgroundImage || !backgroundCalibration || !backgroundVisible) return baseMargin
+    // Пропорции поля задаёт калибровка подложки и без её показа (режим
+    // просмотра, скрытая подложка): иначе график «разъезжается» при
+    // переключении редактор ↔ просмотр.
+    if (!backgroundImage || !backgroundCalibration) return baseMargin
     const { xAxis, yAxis } = getPrimaryAxes(resolvedAxes)
     const targetAspect = calibrationAspectRatio(backgroundCalibration, xAxis, yAxis)
     if (!targetAspect) return baseMargin
@@ -178,7 +182,7 @@ export default function FanChartEditor({
       top: baseMargin.top + extraY,
       bottom: baseMargin.bottom + extraY,
     }
-  }, [baseMargin, backgroundImage, backgroundCalibration, backgroundVisible, resolvedAxes, width, height])
+  }, [baseMargin, backgroundImage, backgroundCalibration, resolvedAxes, width, height])
 
   const innerW = Math.max(10, width - margin.left - margin.right)
   const innerH = Math.max(10, height - margin.top - margin.bottom)
@@ -311,7 +315,7 @@ export default function FanChartEditor({
   }
 
   const handleCurveMouseDown = (e, curve) => {
-    if (!editable || e.button !== 0) return
+    if (!editable || traceMode || e.button !== 0) return
     const isCopy = e.ctrlKey || e.metaKey
     if (isCopy) {
       if (!onDuplicateCurve || !onCurveTranslated) return
@@ -672,7 +676,11 @@ export default function FanChartEditor({
             </g>
           )}
 
-          <g clipPath={`url(#${clipId})`}>
+          <g
+            clipPath={`url(#${clipId})`}
+            data-chart-content="true"
+            pointerEvents={traceMode && !ocrPickMode ? 'none' : undefined}
+          >
           <g pointerEvents="none">
             <GridRows scale={primaryYScale} width={innerW}
               stroke="#e5e7eb" strokeDasharray="3,3" tickValues={gridYTicks} />
@@ -689,10 +697,11 @@ export default function FanChartEditor({
             if (!xScale || !yScale) return null
             const sorted = [...(curve.points || [])].sort((a, b) => a.x - b.x)
             const opacity = (layerCfg.opacity ?? 1) * (activeCurveId && !isActive ? 0.35 : 1)
+            const lineWidth = getLayerLineWidth(curve.curve_type, resolvedLayerSettings)
 
             const isDraggingCopy = curveDrag && String(curveDrag.id) === String(curve.id)
             const curveInterpolation = curve.interpolation === 'linear' ? curveLinear : curveMonotoneX
-            const curveInteractionHandlers = {
+            const curveInteractionHandlers = traceMode ? {} : {
               onMouseDown: (e) => handleCurveMouseDown(e, curve),
               onClick: () => onCurveClick?.(curve.id),
               onDoubleClick: (e) => {
@@ -732,12 +741,10 @@ export default function FanChartEditor({
                       y={d => yScale(d.y)}
                       curve={curveInterpolation}
                       stroke={color}
-                      strokeWidth={
-                        curve.curve_type === 'PRESSURE' ? 2.5 :
-                          curve.curve_type === 'EFFICIENCY' ? 0.8 : 1.5
-                      }
+                      strokeWidth={lineWidth}
                       fill="none"
                       opacity={opacity}
+                      pointerEvents={traceMode ? 'none' : undefined}
                       style={{ cursor: 'pointer' }}
                       {...curveInteractionHandlers}
                     />
@@ -755,7 +762,7 @@ export default function FanChartEditor({
                           strokeWidth={16}
                           strokeLinecap="round"
                           fill="none"
-                          pointerEvents="stroke"
+                          pointerEvents={traceMode ? 'none' : 'stroke'}
                           style={{ cursor: 'pointer' }}
                           data-curve-hit-area={curve.id ?? ci}
                           {...curveInteractionHandlers}
@@ -804,41 +811,6 @@ export default function FanChartEditor({
             onUpdate={onUpdateAnnotation}
             onBeforeEdit={onBeforeEdit}
           />
-
-          {/* Автоматические метки кривых */}
-          {labelPositions.map(pos => {
-            const isActive = activeCurveId != null && String(pos.id) === String(activeCurveId)
-            const labelW = pos.label.length * 6 + 8
-            const labelH = 14
-            return (
-              <g key={`label-${pos.id}`}
-                opacity={(activeCurveId && !isActive ? 0.35 : 1)}>
-                <line
-                  x1={pos.sx} y1={pos.sy}
-                  x2={pos.sx + 4} y2={pos.labelScreenY}
-                  stroke={pos.color} strokeWidth={0.5} opacity={0.6}
-                />
-                <rect
-                  x={pos.sx + 6}
-                  y={pos.labelScreenY - labelH / 2 - 1}
-                  width={labelW}
-                  height={labelH + 2}
-                  rx={2}
-                  fill="white"
-                  opacity={0.85}
-                />
-                <text
-                  x={pos.sx + 10}
-                  y={pos.labelScreenY}
-                  fontSize={10}
-                  fill={pos.color === '#ffffff' ? '#111827' : pos.color}
-                  dominantBaseline="middle"
-                >
-                  {pos.label}
-                </text>
-              </g>
-            )
-          })}
 
           {/* Рабочие точки */}
           {operatingPoint && primaryXScale && primaryYScale && operatingPoint.map((op, i) => {
@@ -927,6 +899,44 @@ export default function FanChartEditor({
                 ))}
               </g>
             )}
+          </g>
+
+          {/* Автоматические метки кривых — вне clipPath, чтобы не обрезались
+              границей сетки и могли выходить в поля графика */}
+          <g data-chart-labels="true" pointerEvents="none">
+            {labelPositions.map(pos => {
+              const isActive = activeCurveId != null && String(pos.id) === String(activeCurveId)
+              const labelW = pos.label.length * 6 + 8
+              const labelH = 14
+              return (
+                <g key={`label-${pos.id}`}
+                  opacity={(activeCurveId && !isActive ? 0.35 : 1)}>
+                  <line
+                    x1={pos.sx} y1={pos.sy}
+                    x2={pos.sx + 4} y2={pos.labelScreenY}
+                    stroke={pos.color} strokeWidth={0.5} opacity={0.6}
+                  />
+                  <rect
+                    x={pos.sx + 6}
+                    y={pos.labelScreenY - labelH / 2 - 1}
+                    width={labelW}
+                    height={labelH + 2}
+                    rx={2}
+                    fill="white"
+                    opacity={0.85}
+                  />
+                  <text
+                    x={pos.sx + 10}
+                    y={pos.labelScreenY}
+                    fontSize={10}
+                    fill={pos.color === '#ffffff' ? '#111827' : pos.color}
+                    dominantBaseline="middle"
+                  >
+                    <CurveLabelText text={pos.label} fontSize={10} />
+                  </text>
+                </g>
+              )
+            })}
           </g>
 
           <g pointerEvents="none">
