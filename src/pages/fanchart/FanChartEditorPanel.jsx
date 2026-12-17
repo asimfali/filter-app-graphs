@@ -15,6 +15,7 @@ import TracingPanel from '../../components/fanchart/TracingPanel'
 import PointInspector from '../../components/fanchart/PointInspector'
 import DuplicateChartModal from '../../components/fanchart/DuplicateChartModal'
 import ChartInfoModal from '../../components/fanchart/ChartInfoModal'
+import CurveNameModal from '../../components/fanchart/CurveNameModal'
 import { selectionApi } from '../../api/selection'
 import { getPrimaryAxes } from './chartMath'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
@@ -22,6 +23,7 @@ import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
 export default function FanChartEditorPanel({ editor }) {
   const [showDuplicate, setShowDuplicate] = useState(false)
   const [showChartInfo, setShowChartInfo] = useState(false)
+  const [namingCurveId, setNamingCurveId] = useState(null)
   const [snapEnabled, setSnapEnabled] = useState(false)
   const [labelPickMode, setLabelPickMode] = useState(false)
   const [labelPickLoading, setLabelPickLoading] = useState(false)
@@ -110,6 +112,9 @@ export default function FanChartEditorPanel({ editor }) {
   const activeCurve = (editor.chartData || []).find(
     c => String(c.id) === String(editor.activeCurveId),
   )
+  const namingCurve = namingCurveId != null
+    ? (editor.chartData || []).find(c => String(c.id) === String(namingCurveId))
+    : null
   const { xAxis: primaryXAxis, yAxis: primaryYAxis } = getPrimaryAxes(editor.axes)
   const primaryScaleType = primaryYAxis?.scale_type ?? primaryXAxis?.scale_type ?? 'log'
 
@@ -444,14 +449,14 @@ export default function FanChartEditorPanel({ editor }) {
                         type="button"
                         onClick={editor.undo}
                         disabled={!editor.canUndo}
-                        title="Отменить (undo)"
+                        title="Отменить (Ctrl+Z)"
                         className="px-2 py-1.5 text-xs rounded border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 disabled:opacity-40"
                       >↶</button>
                       <button
                         type="button"
                         onClick={editor.redo}
                         disabled={!editor.canRedo}
-                        title="Повторить (redo)"
+                        title="Повторить (Ctrl+Shift+Z)"
                         className="px-2 py-1.5 text-xs rounded border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 disabled:opacity-40"
                       >↷</button>
                       <label className="flex items-center gap-1 text-[11px] text-gray-500 px-1">
@@ -525,6 +530,9 @@ export default function FanChartEditorPanel({ editor }) {
                   onUpdateAnnotation={(id, patch) => editor.updateAnnotation(id, patch, { record: false })}
                   onBeforeEdit={editor.recordHistory}
                   onDuplicateCurve={editor.handleDuplicateCurve}
+                  onCurveCopied={(copy) => {
+                    if (copy?.id != null) setNamingCurveId(copy.id)
+                  }}
                   onCurveTranslated={editor.handleCurveTranslated}
                   onDeletePoint={editor.handleDeletePoint}
                   snapEnabled={snapEnabled}
@@ -590,6 +598,18 @@ export default function FanChartEditorPanel({ editor }) {
           defaultCurveType={editor.activeLayer}
           onAdd={editor.handleCurveAdded}
           onClose={() => editor.setShowAddCurve(false)}
+        />
+      )}
+      {namingCurve && (
+        <CurveNameModal
+          key={String(namingCurve.id)}
+          initialName={namingCurve.label || ''}
+          onSave={(label) => {
+            if (label !== (namingCurve.label || '')) {
+              editor.handleCurveUpdate(namingCurve.id, { label })
+            }
+          }}
+          onClose={() => setNamingCurveId(null)}
         />
       )}
       {showChartInfo && editor.selectedChart && (

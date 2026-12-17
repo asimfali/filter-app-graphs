@@ -17,6 +17,14 @@ function cloneJson(value) {
   return JSON.parse(JSON.stringify(value))
 }
 
+function isTextInputTarget(target) {
+  if (!target) return false
+  if (target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable) return true
+  if (target.tagName !== 'INPUT') return false
+  const type = String(target.type || 'text').toLowerCase()
+  return !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file'].includes(type)
+}
+
 function isTempId(id) {
   return typeof id === 'string' && id.startsWith('curve_')
 }
@@ -186,6 +194,11 @@ export default function useFanChartData() {
     setAnnotationsState(snap.annotations)
     setBackgroundCalibration(snap.backgroundCalibration)
     setSelectedPoint(null)
+    setActiveCurveId(prev => (
+      prev != null && (snap.chartData || []).some(c => String(c.id) === String(prev))
+        ? prev
+        : null
+    ))
     const { xAxis, yAxis } = getPrimaryAxes(snap.axes)
     if (xAxis && yAxis) {
       setSelectedChart(prev => prev ? {
@@ -227,6 +240,59 @@ export default function useFanChartData() {
     })
     applySnapshot(next)
   }
+
+  // Ctrl+Z / Ctrl+Shift+Z (Cmd на macOS) в режиме редактора.
+  // В полях ввода не перехватываем — там работает системная отмена.
+  const historyActionsRef = useRef({ undo, redo, canUndo: false, canRedo: false })
+  historyActionsRef.current = {
+    undo,
+    redo,
+    canUndo: history.past.length > 0,
+    canRedo: history.future.length > 0,
+  }
+
+  useEffect(() => {
+    if (mode !== 'edit') return undefined
+    const onKeyDown = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      if (isTextInputTarget(e.target)) return
+      const key = String(e.key || '').toLowerCase()
+      const code = e.code || ''
+      const action = historyActionsRef.current
+      if (key === 'z' || code === 'KeyZ') {
+        if (e.shiftKey) {
+          if (!action.canRedo) return
+          e.preventDefault()
+          action.redo()
+        } else {
+          if (!action.canUndo) return
+          e.preventDefault()
+          action.undo()
+        }
+      } else if (key === 'y' || code === 'KeyY') {
+        if (!action.canRedo) return
+        e.preventDefault()
+        action.redo()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [mode])
+
+  // Enter или Escape завершает ввод точек активной кривой (выход из режима «+ Точка»).
+  useEffect(() => {
+    if (mode !== 'edit' || editTool !== 'add' || activeCurveId == null) return undefined
+    const onKeyDown = (e) => {
+      if (e.key !== 'Enter' && e.key !== 'Escape') return
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+      if (showAddCurve || showCreateChart || traceMode) return
+      if (isTextInputTarget(e.target)) return
+      e.preventDefault()
+      setEditTool('move')
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [mode, editTool, activeCurveId, showAddCurve, showCreateChart, traceMode])
 
   const resetChartExtras = () => {
     setAxesState(defaultPrimaryAxes())
@@ -964,6 +1030,7 @@ export default function useFanChartData() {
   }
 
   const handleCurveAdded = (curve) => {
+    recordHistory()
     setChartData(prev => [...(prev || []), curve])
     setActiveCurveId(curve.id)
     if (curve.curve_type) setActiveLayer(curve.curve_type)

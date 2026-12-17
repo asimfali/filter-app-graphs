@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { renderHook, act } from '@testing-library/react'
+import { renderHook, act, fireEvent } from '@testing-library/react'
 import useFanChartData from '../useFanChartData'
 import { selectionApi } from '../../../api/selection'
 
@@ -113,6 +113,75 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.canRedo).toBe(true)
     act(() => { result.current.redo() })
     expect(result.current.chartData[0].points).toHaveLength(3)
+  })
+
+  it('Ctrl+Z отменяет действие в редакторе, Ctrl+Shift+Z повторяет, в input не перехватывает', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.setMode('edit') })
+    act(() => { result.current.handleAddPoint(10, { x: 1.5, y: 120 }) })
+    expect(result.current.chartData[0].points).toHaveLength(3)
+
+    // Русская раскладка: key='я', но code='KeyZ'
+    fireEvent.keyDown(window, { key: 'я', code: 'KeyZ', ctrlKey: true })
+    expect(result.current.chartData[0].points).toHaveLength(2)
+
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+    expect(result.current.chartData[0].points).toHaveLength(3)
+
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    fireEvent.keyDown(input, { key: 'z', code: 'KeyZ', ctrlKey: true })
+    expect(result.current.chartData[0].points).toHaveLength(3)
+    document.body.removeChild(input)
+
+    // Фокус на чекбоксе не должен блокировать отмену
+    const checkbox = document.createElement('input')
+    checkbox.type = 'checkbox'
+    document.body.appendChild(checkbox)
+    fireEvent.keyDown(checkbox, { key: 'z', code: 'KeyZ', ctrlKey: true })
+    expect(result.current.chartData[0].points).toHaveLength(2)
+    document.body.removeChild(checkbox)
+  })
+
+  it('Enter и Escape завершают ввод точек кривой (переключают в Двигать)', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.setMode('edit') })
+    act(() => {
+      result.current.handleCurveAdded({
+        id: 'curve_2', curve_type: 'PRESSURE', label: 'n2', points: [],
+      })
+    })
+    expect(result.current.editTool).toBe('add')
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(result.current.editTool).toBe('move')
+
+    act(() => { result.current.setEditTool('add') })
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(result.current.editTool).toBe('move')
+
+    act(() => { result.current.setEditTool('add') })
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(result.current.editTool).toBe('add')
+    document.body.removeChild(input)
+  })
+
+  it('добавление кривой через модалку отменяется по Ctrl+Z', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.setMode('edit') })
+    act(() => {
+      result.current.handleCurveAdded({
+        id: 'curve_1', curve_type: 'PRESSURE', label: 'n', points: [],
+      })
+    })
+    expect(result.current.chartData).toHaveLength(2)
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+    expect(result.current.chartData).toHaveLength(1)
+    expect(result.current.activeCurveId).toBeNull()
   })
 
   it('сохраняет новые поля и после маппинга client_id досохраняет выноски к новым кривым', async () => {
