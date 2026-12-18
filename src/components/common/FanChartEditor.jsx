@@ -75,6 +75,7 @@ function DraggablePoint({ cx, cy, onDragMove, onTooltip, color, onSelect, onBefo
     <circle
       cx={cx} cy={cy} r={5}
       fill={color} stroke="white" strokeWidth={1.5}
+      data-export-ignore="true"
       style={{ cursor: 'grab', touchAction: 'none' }}
       onMouseDown={handleMouseDown}
     />
@@ -877,6 +878,7 @@ export default function FanChartEditor({
                       strokeWidth={lineWidth}
                       fill="none"
                       opacity={opacity}
+                      data-export-opacity={layerCfg.opacity ?? 1}
                       pointerEvents={traceMode ? 'none' : undefined}
                       style={{ cursor: 'pointer' }}
                       {...curveInteractionHandlers}
@@ -898,6 +900,7 @@ export default function FanChartEditor({
                           pointerEvents={traceMode ? 'none' : 'stroke'}
                           style={{ cursor: 'pointer' }}
                           data-curve-hit-area={curve.id ?? ci}
+                          data-export-ignore="true"
                           {...curveInteractionHandlers}
                         />
                       )}
@@ -927,6 +930,7 @@ export default function FanChartEditor({
                     stroke={color}
                     strokeWidth={1.5}
                     pointerEvents="none"
+                    data-export-ignore="true"
                   />
                 )}
               </g>
@@ -985,6 +989,7 @@ export default function FanChartEditor({
               cx={primaryXScale(a.x)} cy={primaryYScale(a.y)} r={5}
               fill="#f59e0b" stroke="white" strokeWidth={1.5}
               pointerEvents="none"
+              data-export-ignore="true"
             />
           ))}
           {tracePreview?.length >= 2 && traceScales.xScale && traceScales.yScale && (
@@ -998,11 +1003,12 @@ export default function FanChartEditor({
               strokeWidth={2}
               strokeDasharray="4 3"
               pointerEvents="none"
+              data-export-ignore="true"
             />
           )}
 
             {ocrPickBoxes.length > 0 && (
-              <g>
+              <g data-export-ignore="true">
                 {ocrPickBoxes.map((box, i) => (
                   <rect
                     key={`ocr-pick-${i}-${box.text}`}
@@ -1057,6 +1063,7 @@ export default function FanChartEditor({
               )
               return (
                 <g key={`label-${pos.id}`}
+                  data-export-opacity="1"
                   opacity={(activeCurveId && !isActive ? 0.35 : 1)}>
                   <line
                     x1={pos.anchorSx} y1={pos.anchorSy}
@@ -1093,6 +1100,7 @@ export default function FanChartEditor({
                         height={labelH + 8}
                         fill="transparent"
                         pointerEvents="all"
+                        data-export-ignore="true"
                         style={{ cursor: 'move' }}
                         onMouseDown={(e) => handleCurveLabelMouseDown(e, pos)}
                       />
@@ -1105,9 +1113,11 @@ export default function FanChartEditor({
                         stroke="white"
                         strokeWidth={1.2}
                         pointerEvents="none"
+                        data-export-ignore="true"
                       />
                       <circle
                         data-curve-label-anchor-hit={pos.id}
+                        data-export-ignore="true"
                         cx={pos.anchorSx}
                         cy={pos.anchorSy}
                         r={9}
@@ -1138,7 +1148,7 @@ export default function FanChartEditor({
         </g>
 
         {tooltip && (
-          <g>
+          <g data-export-ignore="true">
             <line x1={tooltip.screenX} y1={margin.top}
               x2={tooltip.screenX} y2={margin.top + innerH}
               stroke="#6b7280" strokeWidth={1} strokeDasharray="4,3" />
@@ -1154,7 +1164,7 @@ export default function FanChartEditor({
           </g>
         )}
         {curveTooltip && (
-          <g transform={`translate(${curveTooltip.x}, ${curveTooltip.y})`}>
+          <g data-export-ignore="true" transform={`translate(${curveTooltip.x}, ${curveTooltip.y})`}>
             <rect
               x={-4} y={-18}
               width={curveTooltip.label.length * 7 + 8}

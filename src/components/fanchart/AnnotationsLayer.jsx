@@ -167,6 +167,7 @@ function AnnotationItem({
         <>
           <rect
             data-annotation-hit="true"
+            data-export-ignore="true"
             x={boxX - 4}
             y={boxY - 3}
             width={boxW + 8}
@@ -183,9 +184,11 @@ function AnnotationItem({
             stroke="white"
             strokeWidth={1.2}
             pointerEvents="none"
+            data-export-ignore="true"
           />
           <circle
             data-annotation-anchor={annotation.id}
+            data-export-ignore="true"
             cx={anchorSx}
             cy={anchorSy}
             r={9}

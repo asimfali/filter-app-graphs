@@ -94,6 +94,23 @@ export const selectionApi = {
         return { ok: res.ok, data: await res.json() };
     },
 
+    async fanChartExportPdfCmyk(imageBlob, { dpi = 300, filename = 'graph' } = {}) {
+        const form = new FormData();
+        form.append('image', imageBlob, `${filename}.png`);
+        form.append('dpi', String(dpi));
+        form.append('filename', filename);
+        const res = await apiFetch(`${BASE}/fan-charts/export-pdf-cmyk/`, {
+            method: 'POST',
+            body: form,
+        });
+        if (!res.ok) {
+            let data = null;
+            try { data = await res.json(); } catch { data = null; }
+            return { ok: false, status: res.status, data };
+        }
+        return { ok: true, blob: await res.blob() };
+    },
+
     async fanChartOcr(imageUrl, region = null) {
         if (!imageUrl) return { ok: false, data: null };
         try {
