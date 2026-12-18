@@ -49,6 +49,49 @@ export const DEFAULT_LAYER_LINE_WIDTHS = {
   NETWORK: 2,
 }
 
+export const DEFAULT_LAYER_LABEL_FONT_SIZES = {
+  PRESSURE: 10,
+  EFFICIENCY: 10,
+  POWER: 10,
+  TIP_SPEED: 10,
+  NETWORK: 10,
+}
+
+export const DEFAULT_AXIS_GRID_STYLE = {
+  axis_line_width: 1,
+  grid_major_width: 1,
+  grid_minor_width: 0.5,
+  axis_arrow_length: 8,
+  axis_arrow_width: 7,
+  axis_label_font_size: 12,
+  axis_tick_font_size: 10,
+}
+
+function normalizeAxisGridStyle(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {}
+  const clampValue = (value, fallback, min = 0.2, max = 12) => {
+    const n = Number(value)
+    return Number.isFinite(n) && n > 0 ? Math.max(min, Math.min(max, n)) : fallback
+  }
+  return {
+    axis_line_width: clampValue(src.axis_line_width, DEFAULT_AXIS_GRID_STYLE.axis_line_width),
+    grid_major_width: clampValue(src.grid_major_width, DEFAULT_AXIS_GRID_STYLE.grid_major_width),
+    grid_minor_width: clampValue(src.grid_minor_width, DEFAULT_AXIS_GRID_STYLE.grid_minor_width),
+    axis_arrow_length: clampValue(
+      src.axis_arrow_length, DEFAULT_AXIS_GRID_STYLE.axis_arrow_length, 2, 40,
+    ),
+    axis_arrow_width: clampValue(
+      src.axis_arrow_width, DEFAULT_AXIS_GRID_STYLE.axis_arrow_width, 2, 40,
+    ),
+    axis_label_font_size: clampValue(
+      src.axis_label_font_size, DEFAULT_AXIS_GRID_STYLE.axis_label_font_size, 5, 72,
+    ),
+    axis_tick_font_size: clampValue(
+      src.axis_tick_font_size, DEFAULT_AXIS_GRID_STYLE.axis_tick_font_size, 5, 72,
+    ),
+  }
+}
+
 export const DEFAULT_LAYER_PLACEHOLDERS = {
   PRESSURE: 'n=2750 об/мин',
   EFFICIENCY: 'η=0,7',
@@ -75,6 +118,14 @@ export function getLayerLineWidth(curveType, layerSettings = null) {
     return Math.max(0.5, Math.min(12, configured))
   }
   return DEFAULT_LAYER_LINE_WIDTHS[curveType] ?? 2
+}
+
+export function getLayerLabelFontSize(curveType, layerSettings = null) {
+  const configured = Number(layerSettings?.layers?.[curveType]?.label_font_size)
+  if (Number.isFinite(configured) && configured > 0) {
+    return Math.max(6, Math.min(48, configured))
+  }
+  return DEFAULT_LAYER_LABEL_FONT_SIZES[curveType] ?? 10
 }
 
 export function getCurveLabelPlaceholder(curveType) {
@@ -143,6 +194,7 @@ export function defaultLayerSettings() {
       prefix: DEFAULT_LAYER_PREFIXES[type],
       suffix: DEFAULT_LAYER_SUFFIXES[type],
       line_width: DEFAULT_LAYER_LINE_WIDTHS[type],
+      label_font_size: DEFAULT_LAYER_LABEL_FONT_SIZES[type],
     }])),
   }
 }
@@ -171,6 +223,9 @@ export function normalizeLayerSettings(raw) {
         line_width: Number.isFinite(Number(src.line_width)) && Number(src.line_width) > 0
           ? Math.max(0.5, Math.min(12, Number(src.line_width)))
           : layers[type].line_width,
+        label_font_size: Number.isFinite(Number(src.label_font_size)) && Number(src.label_font_size) > 0
+          ? Math.max(6, Math.min(48, Number(src.label_font_size)))
+          : layers[type].label_font_size,
       }
     }
   }
@@ -206,6 +261,7 @@ export function defaultPrimaryAxes({
       },
     ],
     layer_axes: Object.fromEntries(CURVE_TYPE_ORDER.map(type => [type, { x_axis: 'x', y_axis: 'y' }])),
+    style: { ...DEFAULT_AXIS_GRID_STYLE },
   }
 }
 
@@ -276,7 +332,17 @@ export function normalizeAxes(raw, fallback = {}) {
     }
   }
 
-  return { primary_x: primaryX, primary_y: primaryY, items, layer_axes }
+  return {
+    primary_x: primaryX,
+    primary_y: primaryY,
+    items,
+    layer_axes,
+    style: normalizeAxisGridStyle(raw.style ?? base.style),
+  }
+}
+
+export function isCurveLabelPlacement(annotation) {
+  return annotation?.kind === 'curve_label'
 }
 
 export function normalizeAnnotations(raw) {
@@ -285,6 +351,7 @@ export function normalizeAnnotations(raw) {
     .filter(a => a && typeof a === 'object')
     .map((a, i) => ({
       id: typeof a.id === 'string' && a.id ? a.id : `ann_${i}_${Date.now()}`,
+      kind: typeof a.kind === 'string' ? a.kind : null,
       text: typeof a.text === 'string' ? a.text : '',
       curve_id: a.curve_id ?? null,
       point_index: Number.isInteger(a.point_index) ? a.point_index : null,

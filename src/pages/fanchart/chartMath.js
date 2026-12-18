@@ -171,6 +171,29 @@ function niceStepFallback(stepRaw) {
   return stepRaw > 0 ? stepRaw : 1
 }
 
+// Делит тики на основные и промежуточные для раздельной толщины линий сетки.
+export function splitGridTicks(ticks, scaleType) {
+  if (!Array.isArray(ticks) || !ticks.length) return { major: [], minor: [] }
+  if (scaleType === 'log') {
+    const major = []
+    const minor = []
+    for (const t of ticks) {
+      if (!(t > 0)) continue
+      const exp = Math.log10(t)
+      if (Math.abs(exp - Math.round(exp)) < 1e-6) major.push(t)
+      else minor.push(t)
+    }
+    return { major, minor }
+  }
+  const sorted = [...ticks].sort((a, b) => a - b)
+  const minor = []
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const mid = (sorted[i] + sorted[i + 1]) / 2
+    if (Number.isFinite(mid)) minor.push(mid)
+  }
+  return { major: sorted, minor }
+}
+
 export function filterTicks(ticks, scale, minPx) {
   if (!ticks?.length) return ticks ?? []
   const result = [ticks[0]]

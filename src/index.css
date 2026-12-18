@@ -1,6 +1,18 @@
 @import "tailwindcss";
 @variant dark (&:where(.dark, .dark *));
 
+@font-face {
+    font-family: 'GOST Type B';
+    src: url('./assets/fonts/GOST2.304-81TypeB-Regular.woff') format('woff');
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+}
+
+.font-gost {
+    font-family: 'GOST Type B', sans-serif;
+}
+
 input[type=number]::-webkit-outer-spin-button,
 input[type=number]::-webkit-inner-spin-button {
     -webkit-appearance: none;

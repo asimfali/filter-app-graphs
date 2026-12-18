@@ -8,7 +8,7 @@ export default function FanChartLegend({ curves }) {
   }, {})
 
   return (
-    <div className="flex flex-wrap gap-4">
+    <div className="flex flex-wrap gap-4 font-gost">
       {Object.entries(groups).map(([type, items]) => (
         <div key={type} className="flex items-center gap-2">
           <span className="w-6 h-0.5 inline-block rounded"

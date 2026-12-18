@@ -8,6 +8,7 @@ import {
 } from '../../pages/fanchart/chartConfig'
 import { getPrimaryAxes, isXAxis, isYAxis } from '../../pages/fanchart/chartMath'
 import Field from './Field'
+import ExactNumberInput from '../common/ExactNumberInput'
 
 function axisLabel(axis) {
   if (!axis) return ''
@@ -43,6 +44,13 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
     yScaleFactor: chart.y_scale_factor ?? 1.0,
     displayFactorX: chart.display_factor_x ?? 1.0,
     displayFactorY: chart.display_factor_y ?? 1.0,
+    axisWidth: String(resolvedAxesProp.style?.axis_line_width ?? 1),
+    gridMajorWidth: String(resolvedAxesProp.style?.grid_major_width ?? 1),
+    gridMinorWidth: String(resolvedAxesProp.style?.grid_minor_width ?? 0.5),
+    arrowLength: String(resolvedAxesProp.style?.axis_arrow_length ?? 8),
+    arrowWidth: String(resolvedAxesProp.style?.axis_arrow_width ?? 7),
+    axisLabelFont: String(resolvedAxesProp.style?.axis_label_font_size ?? 12),
+    axisTickFont: String(resolvedAxesProp.style?.axis_tick_font_size ?? 10),
   })
 
   // Синхронизируем если снаружи поменяли chart
@@ -61,6 +69,13 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
       yScaleFactor: chart.y_scale_factor ?? 1.0,
       displayFactorX: chart.display_factor_x ?? 1.0,
       displayFactorY: chart.display_factor_y ?? 1.0,
+      axisWidth: String(resolvedAxesProp.style?.axis_line_width ?? 1),
+      gridMajorWidth: String(resolvedAxesProp.style?.grid_major_width ?? 1),
+      gridMinorWidth: String(resolvedAxesProp.style?.grid_minor_width ?? 0.5),
+      arrowLength: String(resolvedAxesProp.style?.axis_arrow_length ?? 8),
+      arrowWidth: String(resolvedAxesProp.style?.axis_arrow_width ?? 7),
+      axisLabelFont: String(resolvedAxesProp.style?.axis_label_font_size ?? 12),
+      axisTickFont: String(resolvedAxesProp.style?.axis_tick_font_size ?? 10),
     })
     setAxesConfig(resolvedAxesProp)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,9 +150,23 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
     }))
   }
 
-  const buildNextAxes = ({ xMin, xMax, yMin, yMax, xScaleType, yScaleType }) => {
+  const buildNextAxes = ({
+    xMin, xMax, yMin, yMax, xScaleType, yScaleType,
+    axisWidth, gridMajorWidth, gridMinorWidth,
+    arrowLength, arrowWidth, axisLabelFont, axisTickFont,
+  }) => {
     const next = {
       ...axesConfig,
+      style: {
+        ...(axesConfig.style ?? {}),
+        axis_line_width: axisWidth,
+        grid_major_width: gridMajorWidth,
+        grid_minor_width: gridMinorWidth,
+        axis_arrow_length: arrowLength,
+        axis_arrow_width: arrowWidth,
+        axis_label_font_size: axisLabelFont,
+        axis_tick_font_size: axisTickFont,
+      },
       items: axesConfig.items.map(axis => {
         if (axis.id === axesConfig.primary_x) {
           return {
@@ -173,11 +202,22 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
     const xMax = parseFloat(form.xMax)
     const yMin = parseFloat(form.yMin)
     const yMax = parseFloat(form.yMax)
+    const axisWidth = parseFloat(form.axisWidth)
+    const gridMajorWidth = parseFloat(form.gridMajorWidth)
+    const gridMinorWidth = parseFloat(form.gridMinorWidth)
+    const arrowLength = parseFloat(form.arrowLength)
+    const arrowWidth = parseFloat(form.arrowWidth)
+    const axisLabelFont = parseFloat(form.axisLabelFont)
+    const axisTickFont = parseFloat(form.axisTickFont)
     if ([xMin, xMax, yMin, yMax].some(isNaN) || xMin >= xMax || yMin >= yMax) return null
+    if ([axisWidth, gridMajorWidth, gridMinorWidth, arrowLength, arrowWidth, axisLabelFont, axisTickFont]
+      .some(v => !Number.isFinite(v) || v <= 0)) return null
     if (form.xScaleType === 'log' && (xMin <= 0 || xMax <= 0)) return null
     if (form.yScaleType === 'log' && (yMin <= 0 || yMax <= 0)) return null
     return {
       xMin, xMax, yMin, yMax,
+      axisWidth, gridMajorWidth, gridMinorWidth,
+      arrowLength, arrowWidth, axisLabelFont, axisTickFont,
       xScaleType: form.xScaleType,
       yScaleType: form.yScaleType,
       scaleRatio: form.scaleRatio !== '' ? parseFloat(form.scaleRatio) : null,
@@ -373,6 +413,82 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
             Применить ко всем
           </button>
         )}
+      </div>
+
+      {/* Толщина линий сетки и осей (точные значения) */}
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="space-y-1 text-[10px] text-gray-400 dark:text-gray-500">
+          Толщина осей, px
+          <ExactNumberInput
+            value={form.axisWidth}
+            min={0.2} max={12} step={0.1}
+            data-axis-line-width="true"
+            onCommit={v => set('axisWidth', String(v))}
+            className="block w-20 text-xs bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1.5 text-gray-700 dark:text-gray-300"
+          />
+        </label>
+        <label className="space-y-1 text-[10px] text-gray-400 dark:text-gray-500">
+          Основные линии сетки, px
+          <ExactNumberInput
+            value={form.gridMajorWidth}
+            min={0.2} max={12} step={0.1}
+            data-grid-major-width="true"
+            onCommit={v => set('gridMajorWidth', String(v))}
+            className="block w-20 text-xs bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1.5 text-gray-700 dark:text-gray-300"
+          />
+        </label>
+        <label className="space-y-1 text-[10px] text-gray-400 dark:text-gray-500">
+          Промежуточные линии сетки, px
+          <ExactNumberInput
+            value={form.gridMinorWidth}
+            min={0.2} max={12} step={0.1}
+            data-grid-minor-width="true"
+            onCommit={v => set('gridMinorWidth', String(v))}
+            className="block w-20 text-xs bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1.5 text-gray-700 dark:text-gray-300"
+          />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="space-y-1 text-[10px] text-gray-400 dark:text-gray-500">
+          Длина стрелки, px
+          <ExactNumberInput
+            value={form.arrowLength}
+            min={2} max={40} step={0.5}
+            data-axis-arrow-length="true"
+            onCommit={v => set('arrowLength', String(v))}
+            className="block w-20 text-xs bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1.5 text-gray-700 dark:text-gray-300"
+          />
+        </label>
+        <label className="space-y-1 text-[10px] text-gray-400 dark:text-gray-500">
+          Ширина стрелки, px
+          <ExactNumberInput
+            value={form.arrowWidth}
+            min={2} max={40} step={0.5}
+            data-axis-arrow-width="true"
+            onCommit={v => set('arrowWidth', String(v))}
+            className="block w-20 text-xs bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1.5 text-gray-700 dark:text-gray-300"
+          />
+        </label>
+        <label className="space-y-1 text-[10px] text-gray-400 dark:text-gray-500">
+          Шрифт подписей осей, px
+          <ExactNumberInput
+            value={form.axisLabelFont}
+            min={5} max={72} step={1}
+            data-axis-label-font-size="true"
+            onCommit={v => set('axisLabelFont', String(v))}
+            className="block w-20 text-xs bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1.5 text-gray-700 dark:text-gray-300"
+          />
+        </label>
+        <label className="space-y-1 text-[10px] text-gray-400 dark:text-gray-500">
+          Шрифт чисел осей, px
+          <ExactNumberInput
+            value={form.axisTickFont}
+            min={5} max={72} step={1}
+            data-axis-tick-font-size="true"
+            onCommit={v => set('axisTickFont', String(v))}
+            className="block w-20 text-xs bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1.5 text-gray-700 dark:text-gray-300"
+          />
+        </label>
       </div>
 
       {/* Дополнительные оси */}

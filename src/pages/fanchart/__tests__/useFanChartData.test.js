@@ -221,6 +221,23 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.chartData[0].id).toBe(555)
   })
 
+  it('сохраняет позицию метки кривой в annotations служебной записью', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => {
+      result.current.updateCurveLabelPosition(10, { x: 1.25, y: 180 })
+    })
+    const placement = result.current.annotations.find(a => a.kind === 'curve_label')
+    expect(placement).toMatchObject({
+      kind: 'curve_label', curve_id: 10, label: { x: 1.25, y: 180 },
+    })
+    selectionApi.fanChartSave.mockResolvedValue(ok({ success: true }))
+    await act(async () => { await result.current.handleSave() })
+    const payload = selectionApi.fanChartSave.mock.calls.at(-1)[1]
+    const pos = payload.annotations.find(a => a.kind === 'curve_label')
+    expect(pos).toMatchObject({ curve_id: 10, label: { x: 1.25, y: 180 } })
+  })
+
   it('после сохранения обновляет карточку в списке и следующий выбор грузит свежий detail', async () => {
     const { result } = renderHook(() => useFanChartData())
     const created = {
@@ -412,11 +429,20 @@ describe('useFanChartData — кривые и выноски', () => {
     selectionApi.fanChartDuplicate.mockResolvedValue(ok({
       success: true, data: { ...chart1, id: 77 },
     }))
+    selectionApi.fanChartSave.mockResolvedValue(ok({ success: true, data: { curves: [] } }))
+    selectionApi.fanChartDetail.mockResolvedValue(ok({ ...chart1, id: 77, product_external_id: '' }))
     let res
     await act(async () => { res = await result.current.handleDuplicateChart({ product_external_id: '' }) })
     expect(res.ok).toBe(true)
     expect(selectionApi.fanChartDuplicate).toHaveBeenCalledWith(1, { product_external_id: '' })
     expect(result.current.selectedChart.id).toBe(77)
+    // «Сохранить как копию» переносит в копию текущее состояние редактора:
+    // все кривые создаются заново (id=null + client_id), сохраняются слои/выноски.
+    const saveCall = selectionApi.fanChartSave.mock.calls.find(([id]) => id === 77)
+    expect(saveCall).toBeTruthy()
+    expect(saveCall[1].curves[0].id).toBeNull()
+    expect(saveCall[1].curves[0].client_id).toBeTruthy()
+    expect(saveCall[1].layer_settings).toBeTruthy()
     // Копия в списке тоже без кэша кривых — при повторном выборе подтянется detail.
     expect(result.current.charts.find(c => String(c.id) === '77')?.curves).toBeUndefined()
   })

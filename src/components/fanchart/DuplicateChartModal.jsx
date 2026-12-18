@@ -34,7 +34,9 @@ export default function DuplicateChartModal({ chart, loading, onConfirm, onClose
     <Modal title="Сохранить как копию графика" onClose={onClose} maxWidth="md">
       <div className="space-y-4">
         <p className="text-xs text-gray-500 dark:text-gray-400">
-          Копируются все кривые с точками, подложка, калибровка, оси, слои и выноски.
+          Копируется текущее состояние графика, включая несохранённые изменения:
+          все кривые с точками, подложка, калибровка, оси, слои и толщины линий,
+          выноски и позиции подписей, настройки шрифтов. Исходный график не меняется.
           Оставьте External ID пустым, чтобы копия не конфликтовала с исходным графиком.
         </p>
         <div className="grid grid-cols-2 gap-3">

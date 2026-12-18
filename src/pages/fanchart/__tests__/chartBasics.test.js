@@ -7,6 +7,7 @@ import {
   ensureCurvePrefix,
   formatCurveLabel,
   getCurveLabelPlaceholder,
+  getLayerLabelFontSize,
   getLayerLineWidth,
   getLayerPrefix,
   getLayerSuffix,
@@ -27,6 +28,7 @@ import {
   panView,
   pixelToData,
   resolveAnnotationAnchor,
+  splitGridTicks,
   zoomAtPoint,
 } from '../chartMath'
 
@@ -40,6 +42,26 @@ describe('chartConfig — нормализация', () => {
     expect(xAxis).toMatchObject({ min: 0.3, max: 2, scale_type: 'linear', label: 'Q' })
     expect(yAxis).toMatchObject({ min: 60, max: 1000, scale_type: 'linear', label: 'Pv' })
     expect(axes.layer_axes.PRESSURE).toEqual({ x_axis: 'x', y_axis: 'y' })
+    expect(axes.style).toEqual({
+      axis_line_width: 1, grid_major_width: 1, grid_minor_width: 0.5,
+      axis_arrow_length: 8, axis_arrow_width: 7,
+      axis_label_font_size: 12, axis_tick_font_size: 10,
+    })
+    const styled = normalizeAxes({
+      ...axes,
+      style: { axis_line_width: 2, grid_major_width: 1.5, axis_arrow_length: 12, axis_tick_font_size: 14 },
+    })
+    expect(styled.style).toMatchObject({
+      axis_line_width: 2, grid_major_width: 1.5, grid_minor_width: 0.5,
+      axis_arrow_length: 12, axis_arrow_width: 7,
+      axis_label_font_size: 12, axis_tick_font_size: 14,
+    })
+    const logSplit = splitGridTicks([0.3, 0.4, 1, 2], 'log')
+    expect(logSplit.major).toEqual([1])
+    expect(logSplit.minor).toEqual([0.3, 0.4, 2])
+    const linSplit = splitGridTicks([0, 2, 4], 'linear')
+    expect(linSplit.major).toEqual([0, 2, 4])
+    expect(linSplit.minor).toEqual([1, 3])
   })
 
   it('нормализует независимые шкалы X/Y и чинит битые привязки слоёв', () => {
@@ -99,6 +121,11 @@ describe('chartConfig — нормализация', () => {
     expect(ensureCurveLabel('0,55', 'POWER', custom)).toBe('N=0,55 кВт')
     expect(getLayerLineWidth('POWER', custom)).toBe(4.5)
     expect(getLayerLineWidth('POWER')).toBe(2.5)
+    expect(getLayerLabelFontSize('PRESSURE')).toBe(10)
+    expect(getLayerLabelFontSize('POWER', custom)).toBe(10)
+    const customFont = normalizeLayerSettings({ layers: { POWER: { label_font_size: 18 } } })
+    expect(getLayerLabelFontSize('POWER', customFont)).toBe(18)
+    expect(defaultLayerSettings().layers.POWER.label_font_size).toBe(10)
 
     expect(defaultLayerSettings().layers.POWER.prefix).toBe('Nу=')
     expect(defaultLayerSettings().layers.POWER.suffix).toBe('кВт')
@@ -115,6 +142,11 @@ describe('chartConfig — нормализация', () => {
       id: 'a', text: 'n=1', curve_id: 'c1', point_index: 0,
       anchor: { x: 1, y: 2 }, label: { x: 3, y: 4 }, show_leader: true,
     })
+    const withKind = normalizeAnnotations([
+      { id: 'lp', kind: 'curve_label', curve_id: 5, label: { x: 1, y: 2 } },
+    ])
+    expect(withKind[0].kind).toBe('curve_label')
+    expect(withKind[0].label).toEqual({ x: 1, y: 2 })
   })
 
   it('калибровка: отвергает битые данные и создаёт дефолт по размерам картинки', () => {
