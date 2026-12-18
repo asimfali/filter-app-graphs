@@ -130,6 +130,29 @@ describe('traceCurvePoints', () => {
     expect(avgY).toBeLessThan(6.5)
   })
 
+  it('ограничивает число опорных точек результата трассировки (maxPoints)', () => {
+    const img = makeImage(160, 100, (w, h, put) => {
+      for (let x = 5; x <= 155; x++) {
+        const y = 50 + 12 * Math.sin((x - 5) / 150 * Math.PI)
+        put(x, y)
+      }
+    })
+    const calibration = {
+      version: 1, image_width: 160, image_height: 100,
+      x: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: 160, value: 16 }] },
+      y: { scale_type: 'linear', refs: [{ px: 0, value: 10 }, { px: 100, value: 0 }] },
+    }
+    const points = traceCurvePoints(
+      img,
+      [{ x: 10, y: 51 }, { x: 150, y: 51 }],
+      calibration,
+      { corridor: 24, sensitivity: 0.8, tolerance: 1, maxPoints: 3 },
+    )
+    expect(points.length).toBeGreaterThanOrEqual(2)
+    expect(points.length).toBeLessThanOrEqual(3)
+    expect(points.map(p => p.x)).toEqual([...points.map(p => p.x)].sort((a, b) => a - b))
+  })
+
   it('идёт по синей линии, а не по более тёмной серой сетке', () => {
     const width = 200
     const height = 140

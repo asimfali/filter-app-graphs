@@ -679,7 +679,7 @@ export default function useFanChartData() {
         param_unit: '',
         interpolation: 'spline',
         color: null,
-        points: [...points],
+        points: [...points].sort((a, b) => a.x - b.x),
       }
       setChartData(prev => [...(prev || []), newCurve])
       setActiveCurveId(id)
@@ -689,7 +689,12 @@ export default function useFanChartData() {
     }
     setChartData(prev => (prev || []).map(c => (
       String(c.id) === String(activeCurveId)
-        ? { ...c, points: replace ? [...points] : [...(c.points || []), ...points] }
+        ? {
+          ...c,
+          points: (replace ? [...points] : [...(c.points || []), ...points])
+            .sort((a, b) => a.x - b.x),
+          ...(replace ? { interpolation: 'spline' } : {}),
+        }
         : c
     )))
     setSelectedPoint(null)
