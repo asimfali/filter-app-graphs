@@ -1,5 +1,11 @@
 /* eslint-disable react/prop-types */
-import { CURVE_TYPE_ORDER, LAYER_LABELS, getLayerLineWidth } from '../../pages/fanchart/chartConfig'
+import {
+  CURVE_TYPE_ORDER,
+  LAYER_LABELS,
+  getLayerLabelFontSize,
+  getLayerLineWidth,
+} from '../../pages/fanchart/chartConfig'
+import ExactNumberInput from '../common/ExactNumberInput'
 
 export default function LayersPanel({
   layerSettings,
@@ -46,6 +52,7 @@ export default function LayersPanel({
           const count = curves.filter(c => c.curve_type === type).length
           const isActive = activeLayer === type
           const lineWidth = getLayerLineWidth(type, layerSettings)
+          const labelFontSize = getLayerLabelFontSize(type, layerSettings)
           return (
             <div
               key={type}
@@ -109,13 +116,12 @@ export default function LayersPanel({
                     title="Ниже"
                   >▼</button>
                 </div>
-                <input
-                  type="range"
-                  min="0" max="1" step="0.05"
+                <ExactNumberInput
                   value={cfg.opacity ?? 1}
-                  onChange={e => patchLayer(type, { opacity: parseFloat(e.target.value) })}
-                  className="w-14 shrink-0"
-                  title="Прозрачность слоя"
+                  min={0} max={1} step={0.05}
+                  onCommit={v => patchLayer(type, { opacity: v })}
+                  className="w-11 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300 shrink-0"
+                  title="Прозрачность слоя (0–1)"
                 />
               </div>
               <div className="flex items-center gap-1.5 pl-0.5">
@@ -139,17 +145,27 @@ export default function LayersPanel({
                     title="Суффикс/единицы меток кривых этого слоя (например, кВт)"
                   />
                 </label>
+              </div>
+              <div className="flex items-center gap-3 pl-0.5">
                 <label className="flex items-center gap-1 text-[10px] text-gray-400 dark:text-gray-500 min-w-0 flex-1">
                   толщ.
-                  <input
-                    type="range"
-                    min="0.5" max="8" step="0.5"
+                  <ExactNumberInput
                     value={lineWidth}
-                    onChange={e => patchLayer(type, { line_width: parseFloat(e.target.value) })}
-                    className="w-12 min-w-0"
+                    min={0.5} max={12} step={0.5}
+                    onCommit={v => patchLayer(type, { line_width: v })}
+                    className="w-12 min-w-0 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300"
                     title="Толщина линий слоя, px"
                   />
-                  <span className="w-5 text-gray-500 dark:text-gray-400">{lineWidth}</span>
+                </label>
+                <label className="flex items-center gap-1 text-[10px] text-gray-400 dark:text-gray-500 min-w-0 flex-1">
+                  шрифт
+                  <ExactNumberInput
+                    value={labelFontSize}
+                    min={6} max={48} step={1}
+                    onCommit={v => patchLayer(type, { label_font_size: v })}
+                    className="w-11 min-w-0 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300"
+                    title="Высота шрифта меток слоя, px"
+                  />
                 </label>
               </div>
             </div>

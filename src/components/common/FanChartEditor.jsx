@@ -6,7 +6,13 @@ import { curveMonotoneX, curveLinear } from 'd3-shape'
 import ChartAxes from '../fanchart/ChartAxes'
 import AnnotationsLayer from '../fanchart/AnnotationsLayer'
 import CurveLabelText from '../fanchart/CurveLabelText'
-import { defaultLayerSettings, getLayerLineWidth, normalizeAxes, LAYER_LABELS } from '../../pages/fanchart/chartConfig'
+import {
+  defaultLayerSettings,
+  getLayerLabelFontSize,
+  getLayerLineWidth,
+  normalizeAxes,
+  LAYER_LABELS,
+} from '../../pages/fanchart/chartConfig'
 import {
   buildScale,
   calibrationAspectRatio,
@@ -18,6 +24,7 @@ import {
   getLayerAxes,
   getPrimaryAxes,
   panView,
+  splitGridTicks,
   zoomAtPoint,
 } from '../../pages/fanchart/chartMath'
 
@@ -96,6 +103,8 @@ export default function FanChartEditor({
   activeLayer = 'PRESSURE',
   annotations = [],
   onUpdateAnnotation = null,
+  onCurveLabelMove = null,
+  annotationsEditable = null,
   selectedPoint = null,
   onSelectPoint = null,
   onInsertPoint = null,
@@ -481,11 +490,11 @@ export default function FanChartEditor({
   const primaryXScaleType = primaryXAxis?.scale_type ?? 'log'
   const primaryYScaleType = primaryYAxis?.scale_type ?? 'log'
   const gridXTicks = useMemo(
-    () => generateTicks(primaryXMin, primaryXMax, primaryXScaleType, 10),
+    () => splitGridTicks(generateTicks(primaryXMin, primaryXMax, primaryXScaleType, 10), primaryXScaleType),
     [primaryXMin, primaryXMax, primaryXScaleType],
   )
   const gridYTicks = useMemo(
-    () => generateTicks(primaryYMin, primaryYMax, primaryYScaleType, 8),
+    () => splitGridTicks(generateTicks(primaryYMin, primaryYMax, primaryYScaleType, 8), primaryYScaleType),
     [primaryYMin, primaryYMax, primaryYScaleType],
   )
 
@@ -504,6 +513,15 @@ export default function FanChartEditor({
     return CURVE_COLORS[curve.curve_type] ?? '#374151'
   }
 
+  const curveLabelOverrides = useMemo(() => {
+    const map = new Map()
+    for (const a of annotations || []) {
+      if (a?.kind !== 'curve_label' || a.curve_id == null) continue
+      map.set(String(a.curve_id), { anchor: a.anchor, label: a.label })
+    }
+    return map
+  }, [annotations])
+
   const labelPositions = useMemo(() => {
     const MIN_PX = 14
     const items = []
@@ -519,29 +537,128 @@ export default function FanChartEditor({
       const sx = xScale(pt.x)
       const sy = yScale(pt.y)
       if (!Number.isFinite(sx) || !Number.isFinite(sy)) return
+      const override = curveLabelOverrides.get(String(curve.id))
+      let fixed = false
+      let labelSx = sx + 10
+      let labelScreenY = sy
+      if (override?.label) {
+        const ox = xScale(override.label.x)
+        const oy = yScale(override.label.y)
+        if (Number.isFinite(ox) && Number.isFinite(oy)) {
+          fixed = true
+          labelSx = ox
+          labelScreenY = oy
+        }
+      }
+      let anchorSx = sx
+      let anchorSy = sy
+      let anchorData = { x: pt.x, y: pt.y }
+      if (override?.anchor) {
+        const ax = xScale(override.anchor.x)
+        const ay = yScale(override.anchor.y)
+        if (Number.isFinite(ax) && Number.isFinite(ay)) {
+          anchorSx = ax
+          anchorSy = ay
+          anchorData = { x: override.anchor.x, y: override.anchor.y }
+        }
+      }
       items.push({
-        id: curve.id, curve, sx, sy, labelScreenY: sy,
-        label: curve.label, color: curveColor(curve),
+        id: curve.id, curve, sx, sy, anchorSx, anchorSy, anchorData,
+        labelSx, labelScreenY, fixed,
+        label: curve.label, color: curveColor(curve), locked: isCurveLocked(curve),
+        fontSize: getLayerLabelFontSize(curve.curve_type, resolvedLayerSettings),
       })
     })
 
     items.sort((a, b) => a.labelScreenY - b.labelScreenY)
     for (let i = 1; i < items.length; i++) {
+      if (items[i].fixed) continue
       if (items[i].labelScreenY - items[i - 1].labelScreenY < MIN_PX) {
         items[i].labelScreenY = items[i - 1].labelScreenY + MIN_PX
       }
     }
     for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].fixed) continue
       if (items[i].labelScreenY > innerH) {
         items[i].labelScreenY = innerH
-        if (i > 0 && items[i].labelScreenY - items[i - 1].labelScreenY < MIN_PX) {
+        if (i > 0 && !items[i - 1].fixed && items[i].labelScreenY - items[i - 1].labelScreenY < MIN_PX) {
           items[i - 1].labelScreenY = items[i].labelScreenY - MIN_PX
         }
       }
     }
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [curves, resolvedAxes, scales, resolvedLayerSettings, innerH])
+  }, [curves, resolvedAxes, scales, resolvedLayerSettings, innerH, curveLabelOverrides])
+
+  const handleCurveLabelMouseDown = (e, pos) => {
+    if (!onCurveLabelMove || pos.locked || traceMode || ocrPickMode || e.button !== 0) return
+    const { xAxis, yAxis, xScale, yScale } = getCurveScales(pos.curve.curve_type)
+    if (!xScale || !yScale) return
+    e.preventDefault()
+    e.stopPropagation()
+    onBeforeEdit?.()
+    const startX = e.clientX
+    const startY = e.clientY
+    const startData = {
+      x: xScale.invert(pos.labelSx),
+      y: yScale.invert(pos.labelScreenY),
+    }
+    const onMove = (ev) => {
+      const dx = ev.clientX - startX
+      const dy = ev.clientY - startY
+      let nx = xScale.invert(xScale(startData.x) + dx)
+      let ny = yScale.invert(yScale(startData.y) + dy)
+      if (xAxis?.scale_type === 'log' && nx <= 0) nx = startData.x
+      if (yAxis?.scale_type === 'log' && ny <= 0) ny = startData.y
+      onCurveLabelMove(pos.curve.id, {
+        anchor: pos.anchorData,
+        label: { x: +Number(nx).toFixed(4), y: +Number(ny).toFixed(4) },
+      })
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
+  const handleCurveLabelAnchorMouseDown = (e, pos) => {
+    if (!onCurveLabelMove || pos.locked || traceMode || ocrPickMode || e.button !== 0) return
+    const { xAxis, yAxis, xScale, yScale } = getCurveScales(pos.curve.curve_type)
+    if (!xScale || !yScale) return
+    e.preventDefault()
+    e.stopPropagation()
+    onBeforeEdit?.()
+    const startX = e.clientX
+    const startY = e.clientY
+    const startAnchor = pos.anchorData
+    const labelData = {
+      x: xScale.invert(pos.labelSx),
+      y: yScale.invert(pos.labelScreenY),
+    }
+    const onMove = (ev) => {
+      const dx = ev.clientX - startX
+      const dy = ev.clientY - startY
+      let nx = xScale.invert(xScale(startAnchor.x) + dx)
+      let ny = yScale.invert(yScale(startAnchor.y) + dy)
+      if (xAxis?.scale_type === 'log' && nx <= 0) nx = startAnchor.x
+      if (yAxis?.scale_type === 'log' && ny <= 0) ny = startAnchor.y
+      onCurveLabelMove(pos.curve.id, {
+        anchor: { x: +Number(nx).toFixed(4), y: +Number(ny).toFixed(4) },
+        label: {
+          x: +Number(labelData.x).toFixed(4),
+          y: +Number(labelData.y).toFixed(4),
+        },
+      })
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
 
   const bgTransform = useMemo(() => {
     if (!backgroundCalibration || !primaryXAxis || !primaryYAxis) return null
@@ -636,6 +753,7 @@ export default function FanChartEditor({
         ref={svgRef}
         width={width}
         height={height}
+        className="font-gost"
         style={{ touchAction: 'none' }}
       >
         <defs>
@@ -670,7 +788,7 @@ export default function FanChartEditor({
                 width={bgTransform.width}
                 height={bgTransform.height}
                 transform={bgTransform.matrix}
-                opacity={backgroundOpacity}
+                opacity={traceMode ? 1 : backgroundOpacity}
                 preserveAspectRatio="none"
               />
             </g>
@@ -681,14 +799,28 @@ export default function FanChartEditor({
             data-chart-content="true"
             pointerEvents={traceMode && !ocrPickMode ? 'none' : undefined}
           >
-          <g pointerEvents="none">
-            <GridRows scale={primaryYScale} width={innerW}
-              stroke="#e5e7eb" strokeDasharray="3,3" tickValues={gridYTicks} />
-            <GridColumns scale={primaryXScale} height={innerH}
-              stroke="#e5e7eb" strokeDasharray="3,3" tickValues={gridXTicks} />
-          </g>
+          {!traceMode && (
+            <g pointerEvents="none">
+              <GridRows scale={primaryYScale} width={innerW}
+                stroke="#e5e7eb" strokeDasharray="3,3"
+                strokeWidth={resolvedAxes.style?.grid_minor_width ?? 0.5}
+                tickValues={gridYTicks.minor} />
+              <GridColumns scale={primaryXScale} height={innerH}
+                stroke="#e5e7eb" strokeDasharray="3,3"
+                strokeWidth={resolvedAxes.style?.grid_minor_width ?? 0.5}
+                tickValues={gridXTicks.minor} />
+              <GridRows scale={primaryYScale} width={innerW}
+                stroke="#d1d5db" strokeDasharray="3,3"
+                strokeWidth={resolvedAxes.style?.grid_major_width ?? 1}
+                tickValues={gridYTicks.major} />
+              <GridColumns scale={primaryXScale} height={innerH}
+                stroke="#d1d5db" strokeDasharray="3,3"
+                strokeWidth={resolvedAxes.style?.grid_major_width ?? 1}
+                tickValues={gridXTicks.major} />
+            </g>
+          )}
 
-          {visibleCurves.map((curve, ci) => {
+          {!traceMode && visibleCurves.map((curve, ci) => {
             const color = curveColor(curve)
             const layerCfg = resolvedLayerSettings.layers?.[curve.curve_type] ?? {}
             const isActive = activeCurveId != null && String(curve.id) === String(activeCurveId)
@@ -800,20 +932,8 @@ export default function FanChartEditor({
             )
           })}
 
-          {/* Выноски (пользовательские подписи с указателями) */}
-          <AnnotationsLayer
-            annotations={annotations}
-            curves={curves}
-            axes={resolvedAxes}
-            scales={scales}
-            editable={editable}
-            layerSettings={resolvedLayerSettings}
-            onUpdate={onUpdateAnnotation}
-            onBeforeEdit={onBeforeEdit}
-          />
-
           {/* Рабочие точки */}
-          {operatingPoint && primaryXScale && primaryYScale && operatingPoint.map((op, i) => {
+          {!traceMode && operatingPoint && primaryXScale && primaryYScale && operatingPoint.map((op, i) => {
             const cx = primaryXScale(op.q)
             const cy = primaryYScale(op.pv)
             const color = operatingColor(op)
@@ -901,23 +1021,46 @@ export default function FanChartEditor({
             )}
           </g>
 
+          {/* Выноски (пользовательские подписи) — вне clipPath, чтобы их
+              можно было свободно ставить в поля графика */}
+          {!traceMode && (
+            <g>
+              <AnnotationsLayer
+                annotations={annotations}
+                curves={curves}
+                axes={resolvedAxes}
+                scales={scales}
+                editable={annotationsEditable ?? editable}
+                layerSettings={resolvedLayerSettings}
+                onUpdate={onUpdateAnnotation}
+                onBeforeEdit={onBeforeEdit}
+              />
+            </g>
+          )}
+
           {/* Автоматические метки кривых — вне clipPath, чтобы не обрезались
-              границей сетки и могли выходить в поля графика */}
+              границей сетки и могли выходить в поля графика; подпись можно
+              перетаскивать мышью (позиция сохраняется в графике) */}
+          {!traceMode && (
           <g data-chart-labels="true" pointerEvents="none">
             {labelPositions.map(pos => {
               const isActive = activeCurveId != null && String(pos.id) === String(activeCurveId)
-              const labelW = pos.label.length * 6 + 8
-              const labelH = 14
+              const fontSize = pos.fontSize
+              const labelW = pos.label.length * fontSize * 0.6 + 8
+              const labelH = fontSize + 4
+              const canDrag = Boolean(
+                onCurveLabelMove && !pos.locked && !traceMode && !ocrPickMode,
+              )
               return (
                 <g key={`label-${pos.id}`}
                   opacity={(activeCurveId && !isActive ? 0.35 : 1)}>
                   <line
-                    x1={pos.sx} y1={pos.sy}
-                    x2={pos.sx + 4} y2={pos.labelScreenY}
+                    x1={pos.anchorSx} y1={pos.anchorSy}
+                    x2={pos.labelSx - 4} y2={pos.labelScreenY}
                     stroke={pos.color} strokeWidth={0.5} opacity={0.6}
                   />
                   <rect
-                    x={pos.sx + 6}
+                    x={pos.labelSx - 4}
                     y={pos.labelScreenY - labelH / 2 - 1}
                     width={labelW}
                     height={labelH + 2}
@@ -926,18 +1069,56 @@ export default function FanChartEditor({
                     opacity={0.85}
                   />
                   <text
-                    x={pos.sx + 10}
+                    x={pos.labelSx}
                     y={pos.labelScreenY}
-                    fontSize={10}
+                    fontSize={fontSize}
                     fill={pos.color === '#ffffff' ? '#111827' : pos.color}
                     dominantBaseline="middle"
+                    pointerEvents="none"
+                    className="font-gost"
                   >
-                    <CurveLabelText text={pos.label} fontSize={10} />
+                    <CurveLabelText text={pos.label} fontSize={fontSize} />
                   </text>
+                  {canDrag && (
+                    <>
+                      <rect
+                        data-curve-label-hit={pos.id}
+                        x={pos.labelSx - 8}
+                        y={pos.labelScreenY - labelH / 2 - 4}
+                        width={labelW + 12}
+                        height={labelH + 8}
+                        fill="transparent"
+                        pointerEvents="all"
+                        style={{ cursor: 'move' }}
+                        onMouseDown={(e) => handleCurveLabelMouseDown(e, pos)}
+                      />
+                      {/* Точка привязки метки кривой — можно перетащить на нужную линию */}
+                      <circle
+                        cx={pos.anchorSx}
+                        cy={pos.anchorSy}
+                        r={3}
+                        fill={pos.color}
+                        stroke="white"
+                        strokeWidth={1.2}
+                        pointerEvents="none"
+                      />
+                      <circle
+                        data-curve-label-anchor-hit={pos.id}
+                        cx={pos.anchorSx}
+                        cy={pos.anchorSy}
+                        r={9}
+                        fill="transparent"
+                        pointerEvents="all"
+                        style={{ cursor: 'crosshair' }}
+                        onMouseDown={(e) => handleCurveLabelAnchorMouseDown(e, pos)}
+                      />
+                    </>
+                  )}
                 </g>
               )
             })}
           </g>
+          )}
 
           <g pointerEvents="none">
             <ChartAxes

@@ -422,14 +422,14 @@ export default function FanChartEditorPanel({ editor }) {
                       {editor.saving ? 'Сохранение...' : editor.saveStatus === 'ok' ? '✓ Сохранено' : 'Сохранить'}
                     </button>
                   )}
-                  {editor.mode === 'edit' && editor.selectedChart?.id
+                  {editor.selectedChart?.id
                     && !String(editor.selectedChart.id).startsWith('new_') && (
                     <button
                       onClick={() => setShowDuplicate(true)}
                       disabled={editor.duplicating}
                       className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
                       text-gray-600 dark:text-gray-300 hover:border-blue-400 disabled:opacity-50"
-                      title="Сохранить как копию графика (со всеми кривыми, подложкой, осями и выносками)"
+                      title="Сохранить как копию графика (кривые, подложка, калибровка, оси, слои, толщины линий, выноски и их позиции)"
                     >
                       Сохранить как копию
                     </button>
@@ -532,7 +532,9 @@ export default function FanChartEditorPanel({ editor }) {
                   layerSettings={editor.layerSettings}
                   activeLayer={editor.activeLayer}
                   annotations={editor.annotations}
+                  annotationsEditable
                   onUpdateAnnotation={(id, patch) => editor.updateAnnotation(id, patch, { record: false })}
+                  onCurveLabelMove={editor.updateCurveLabelPosition}
                   onBeforeEdit={editor.recordHistory}
                   onDuplicateCurve={editor.handleDuplicateCurve}
                   onCurveCopied={(copy) => {

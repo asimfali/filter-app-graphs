@@ -1,7 +1,8 @@
 /* eslint-disable react/prop-types */
 import { useEffect, useRef } from 'react'
 import CurveLabelText from './CurveLabelText'
-import { clampToDomain, getLayerAxes, resolveAnnotationAnchor } from '../../pages/fanchart/chartMath'
+import { isCurveLabelPlacement } from '../../pages/fanchart/chartConfig'
+import { getLayerAxes, resolveAnnotationAnchor } from '../../pages/fanchart/chartMath'
 
 function AnnotationItem({
   annotation, curves, axes, scales, editable, locked, onUpdate, onBeforeEdit,
@@ -28,6 +29,32 @@ function AnnotationItem({
   const text = annotation.text || ''
   const textWidth = Math.max(18, text.length * fontSize * 0.62 + 8)
   const boxH = fontSize + 8
+  const boxPadX = 4
+  const boxX = labelSx - boxPadX
+  const boxY = labelSy - boxH / 2
+  const boxW = textWidth + boxPadX * 2
+  const showLeader = annotation.show_leader !== false
+
+  // Конец линии-указателя — ближайшая точка на рамке текста, чтобы линия
+  // не проходила поверх подписи.
+  const clampPx = (v, min, max) => Math.max(min, Math.min(max, v))
+  let leaderEndX = boxX
+  let leaderEndY = clampPx(anchorSy, boxY, boxY + boxH)
+  if (anchorSx > boxX + boxW) {
+    leaderEndX = boxX + boxW
+    leaderEndY = clampPx(anchorSy, boxY, boxY + boxH)
+  } else if (anchorSx >= boxX) {
+    if (anchorSy < boxY) {
+      leaderEndX = clampPx(anchorSx, boxX, boxX + boxW)
+      leaderEndY = boxY
+    } else if (anchorSy > boxY + boxH) {
+      leaderEndX = clampPx(anchorSx, boxX, boxX + boxW)
+      leaderEndY = boxY + boxH
+    } else {
+      leaderEndX = boxX
+      leaderEndY = anchorSy
+    }
+  }
 
   const handleMouseDown = (e) => {
     if (!editable || locked) return
@@ -53,8 +80,7 @@ function AnnotationItem({
       const dy = ev.clientY - d.startClientY
       let nx = xScale.invert(xScale(d.startLabel.x) + dx)
       let ny = yScale.invert(yScale(d.startLabel.y) + dy)
-      if (xAxis) nx = clampToDomain(nx, xAxis)
-      if (yAxis) ny = clampToDomain(ny, yAxis)
+      // Позиция не ограничивается полем сетки — выноску можно вынести в поля.
       if (xAxis?.scale_type === 'log' && nx <= 0) nx = d.startLabel.x
       if (yAxis?.scale_type === 'log' && ny <= 0) ny = d.startLabel.y
       onUpdate(annotationRef.current.id, {
@@ -70,6 +96,36 @@ function AnnotationItem({
     window.addEventListener('mouseup', onUp)
   }
 
+  const handleAnchorMouseDown = (e) => {
+    if (!editable || locked) return
+    e.preventDefault()
+    e.stopPropagation()
+    onBeforeEdit?.()
+    const startClientX = e.clientX
+    const startClientY = e.clientY
+    const startAnchor = { x: anchorInfo.x, y: anchorInfo.y }
+    const onMove = (ev) => {
+      const dx = ev.clientX - startClientX
+      const dy = ev.clientY - startClientY
+      let nx = xScale.invert(xScale(startAnchor.x) + dx)
+      let ny = yScale.invert(yScale(startAnchor.y) + dy)
+      if (xAxis?.scale_type === 'log' && nx <= 0) nx = startAnchor.x
+      if (yAxis?.scale_type === 'log' && ny <= 0) ny = startAnchor.y
+      // При перетаскивании точка привязки отвязывается от точки кривой и
+      // становится свободной координатой.
+      onUpdate(annotationRef.current.id, {
+        point_index: null,
+        anchor: { x: +nx.toFixed(4), y: +ny.toFixed(4) },
+      })
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+
   return (
     <g
       className="fan-chart-annotation"
@@ -77,32 +133,69 @@ function AnnotationItem({
       style={{ cursor: editable && !locked ? 'move' : 'default' }}
       onMouseDown={handleMouseDown}
     >
-      {annotation.show_leader !== false && (
+      {showLeader && (
         <line
           x1={anchorSx} y1={anchorSy}
-          x2={labelSx} y2={labelSy}
-          stroke={color} strokeWidth={0.7} opacity={0.75}
+          x2={leaderEndX} y2={leaderEndY}
+          stroke={color} strokeWidth={0.8} opacity={0.85}
         />
       )}
+      {/* Подпись как на графиках по ГОСТ: обычный текст на белой подложке,
+          перекрывающей линии сетки/кривых */}
       <rect
-        x={labelSx - 2}
-        y={labelSy - boxH / 2}
-        width={textWidth + 4}
+        x={boxX}
+        y={boxY}
+        width={boxW}
         height={boxH}
-        rx={2}
+        rx={1}
         fill="white"
-        opacity={0.82}
-        className="dark:fill-neutral-900"
+        opacity={0.95}
       />
       <text
-        x={labelSx + 2}
+        x={labelSx}
         y={labelSy}
         fontSize={fontSize}
         fill={color}
         dominantBaseline="middle"
+        pointerEvents="none"
+        className="font-gost"
       >
         <CurveLabelText text={text} fontSize={fontSize} />
       </text>
+      {/* Прозрачная область захвата для перетаскивания выноски */}
+      {editable && !locked && (
+        <>
+          <rect
+            data-annotation-hit="true"
+            x={boxX - 4}
+            y={boxY - 3}
+            width={boxW + 8}
+            height={boxH + 6}
+            fill="transparent"
+            pointerEvents="all"
+          />
+          {/* Точка привязки: её можно перетащить на нужную линию/место */}
+          <circle
+            cx={anchorSx}
+            cy={anchorSy}
+            r={3}
+            fill={color}
+            stroke="white"
+            strokeWidth={1.2}
+            pointerEvents="none"
+          />
+          <circle
+            data-annotation-anchor={annotation.id}
+            cx={anchorSx}
+            cy={anchorSy}
+            r={9}
+            fill="transparent"
+            pointerEvents="all"
+            style={{ cursor: 'crosshair' }}
+            onMouseDown={handleAnchorMouseDown}
+          />
+        </>
+      )}
     </g>
   )
 }
@@ -120,7 +213,7 @@ export default function AnnotationsLayer({
   if (!annotations?.length || !onUpdate) return null
   return (
     <g className="fan-chart-annotations">
-      {annotations.map(annotation => {
+      {annotations.filter(a => !isCurveLabelPlacement(a)).map(annotation => {
         const curve = curves.find(c => String(c.id) === String(annotation.curve_id))
         const layerType = curve?.curve_type ?? annotation.layer_type ?? 'PRESSURE'
         const locked = layerSettings?.layers?.[layerType]?.locked === true

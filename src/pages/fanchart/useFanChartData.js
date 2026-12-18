@@ -555,6 +555,43 @@ export default function useFanChartData() {
     setAnnotationsState(prev => prev.filter(a => a.id !== id))
   }
 
+  // Позиция автоматической метки кривой (drag&drop подписи на графике).
+  // Храним отдельной служебной записью в annotations, чтобы она сохранялась
+  // на бэкенде и переживала перезагрузку без изменения контракта API.
+  const updateCurveLabelPosition = (curveId, placement) => {
+    setAnnotationsState(prev => {
+      const idx = prev.findIndex(a => (
+        a.kind === 'curve_label' && String(a.curve_id) === String(curveId)
+      ))
+      if (!placement) return prev.filter((_, i) => i !== idx)
+      // Поддерживаем как { label, anchor }, так и просто { x, y }.
+      const patch = (placement.label || placement.anchor)
+        ? placement
+        : { anchor: placement, label: placement }
+      const existing = idx >= 0 ? prev[idx] : null
+      const anchor = patch.anchor ?? existing?.anchor ?? patch.label
+      const label = patch.label ?? existing?.label ?? patch.anchor
+      if (existing) {
+        return prev.map((a, i) => (
+          i === idx ? { ...a, anchor: { ...anchor }, label: { ...label } } : a
+        ))
+      }
+      return [...prev, {
+        id: tempId('curve_label_'),
+        kind: 'curve_label',
+        text: '',
+        curve_id: curveId,
+        point_index: null,
+        anchor: { ...anchor },
+        label: { ...label },
+        color: '',
+        font_size: 11,
+        show_leader: false,
+        layer_type: null,
+      }]
+    })
+  }
+
   const addAnnotation = (preset = {}) => {
     recordHistory()
     const curve = preset.curve_id != null
@@ -1095,21 +1132,91 @@ export default function useFanChartData() {
     setEditTool('add')
   }
 
+  const buildSaveAsCopyPayload = (chart) => {
+    const xSF = chart.x_scale_factor ?? 1.0
+    const ySF = chart.y_scale_factor ?? 1.0
+    const dFX = chart.display_factor_x ?? 1.0
+    const dFY = chart.display_factor_y ?? 1.0
+    const { xAxis, yAxis } = getPrimaryAxes(axes)
+    const curveIdMap = new Map()
+    for (const c of chartData || []) {
+      curveIdMap.set(String(c.id), tempId('curve_'))
+    }
+    const mappedAnnotations = (annotations || []).map(a => {
+      if (a.curve_id == null) return a
+      const mapped = curveIdMap.get(String(a.curve_id))
+      return mapped
+        ? { ...a, curve_id: mapped }
+        : { ...a, curve_id: null, point_index: null }
+    })
+    return {
+      product_external_id: chart.product_external_id ?? '',
+      ...(chart.d_ratio != null ? { d_ratio: chart.d_ratio } : {}),
+      ...(chart.temperature != null ? { temperature: chart.temperature } : {}),
+      rpm: chart.rpm ?? null,
+      source_page: chart.source_page ?? null,
+      x_min: chart.x_min ?? xAxis?.min ?? chart.xDomain?.[0] ?? 0.3,
+      x_max: chart.x_max ?? xAxis?.max ?? chart.xDomain?.[1] ?? 2.0,
+      y_min: chart.y_min ?? yAxis?.min ?? chart.yDomain?.[0] ?? 60,
+      y_max: chart.y_max ?? yAxis?.max ?? chart.yDomain?.[1] ?? 1000,
+      scale_type: chart.scaleType ?? chart.scale_type ?? yAxis?.scale_type ?? 'log',
+      x_label: chart.x_label ?? xAxis?.label ?? 'Q, тыс.м³/ч',
+      y_label: chart.y_label ?? yAxis?.label ?? 'Pv, Па',
+      x_scale_factor: xSF,
+      y_scale_factor: ySF,
+      display_factor_x: dFX,
+      display_factor_y: dFY,
+      axes,
+      layer_settings: layerSettings,
+      background_calibration: backgroundCalibration ?? {},
+      annotations: mappedAnnotations,
+      curves: (chartData || []).map(c => ({
+        id: null,
+        client_id: curveIdMap.get(String(c.id)),
+        curve_type: c.curve_type,
+        label: c.label,
+        param_value: c.param_value ?? null,
+        param_unit: c.param_unit ?? '',
+        color: c.color ?? '',
+        interpolation: c.interpolation ?? 'spline',
+        points: (c.points || []).map(p => ({ x: p.x, y: p.y })),
+      })),
+    }
+  }
+
   const handleDuplicateChart = async (overrides = {}) => {
     if (!selectedChart?.id || String(selectedChart.id).startsWith('new_')) {
       return { ok: false, data: null }
     }
     setDuplicating(true)
     const { ok, data } = await selectionApi.fanChartDuplicate(selectedChart.id, overrides)
-    setDuplicating(false)
-    if (!ok || data?.success === false) return { ok: false, data }
+    if (!ok || data?.success === false) {
+      setDuplicating(false)
+      return { ok: false, data }
+    }
     let chart = data?.data ?? data
     if (!chart?.curves) {
       const detail = await selectionApi.fanChartDetail(chart.id)
       if (detail.ok) chart = detail.data
     }
-    const withId = { ...chart, id: chart.id }
-    setCharts(prev => [...prev, chartListEntry(withId)])
+    let withId = { ...chart, id: chart.id }
+    // «Сохранить как копию» переносит в копию текущее состояние редактора,
+    // включая ещё не сохранённые изменения исходного графика.
+    try {
+      const copyChart = { ...selectedChart, ...withId, id: withId.id }
+      const saved = await selectionApi.fanChartSave(withId.id, buildSaveAsCopyPayload(copyChart))
+      if (saved?.ok && saved.data?.success !== false) {
+        const fresh = await selectionApi.fanChartDetail(withId.id)
+        if (fresh?.ok && fresh.data) withId = { ...fresh.data, id: withId.id }
+      }
+    } catch {
+      // Копия из сохранённого состояния уже создана — переключаемся на неё.
+    }
+    setDuplicating(false)
+    setCharts(prev => [
+      ...prev.filter(c => String(c.id) !== String(withId.id)),
+      chartListEntry(withId),
+    ])
     await handleSelectChart(withId)
     return { ok: true, chart: withId }
   }
@@ -1178,7 +1285,7 @@ export default function useFanChartData() {
     activeLayer, setActiveLayer,
     selectedPoint, setSelectedPoint,
     handleAxesChange,
-    updateAnnotation, deleteAnnotation, addAnnotation,
+    updateAnnotation, deleteAnnotation, addAnnotation, updateCurveLabelPosition,
     handleUpdatePoint, handleDeletePoint, handleSelectPoint,
     handleCurveUpdate, handleCurveTranslated, handleDeleteCurve, handleSelectCurve, handleSelectLayer,
     handleInsertPoint: handleAddPoint,

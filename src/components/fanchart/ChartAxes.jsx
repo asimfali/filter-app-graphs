@@ -18,6 +18,14 @@ export default function ChartAxes({
   axes, scales, domains, innerW, innerH, margin, primaryIds,
 }) {
   if (!axes?.items?.length) return null
+  const style = axes.style ?? {}
+  const axisWidth = Number(style.axis_line_width) || 1
+  const arrowLen = Number(style.axis_arrow_length) || 8
+  const arrowHalf = (Number(style.axis_arrow_width) || 7) / 2
+  const axisLabelFontSize = Number(style.axis_label_font_size) || 12
+  const axisTickFontSize = Number(style.axis_tick_font_size) || 10
+  const tickTextOffsetX = Math.ceil(axisTickFontSize * 0.75)
+  const tickTextOffsetY = Math.ceil(axisTickFontSize + 4)
   const leftAxes = axes.items
     .filter(a => a.orientation === 'left')
     .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
@@ -48,17 +56,22 @@ export default function ChartAxes({
 
     elements.push(
       <g key={`x-${axis.id}`}>
-        <line x1={0} y1={yBase} x2={innerW} y2={yBase} stroke={stroke} strokeWidth={1} />
+        <line x1={0} y1={yBase} x2={innerW} y2={yBase} stroke={stroke} strokeWidth={axisWidth} />
+        <polygon
+          points={`${innerW + arrowLen},${yBase} ${innerW},${yBase - arrowHalf} ${innerW},${yBase + arrowHalf}`}
+          fill={stroke}
+        />
         {(axis.show_ticks !== false) && ticks.map(t => {
           const x = scale(t)
           return (
             <g key={`xt-${axis.id}-${t}`}>
-              <line x1={x} y1={yBase} x2={x} y2={yBase + 4 * dir} stroke={stroke} strokeWidth={1} />
+              <line x1={x} y1={yBase} x2={x} y2={yBase + 4 * dir} stroke={stroke} strokeWidth={axisWidth} />
               <text
-                x={x} y={yBase + 15 * dir}
+                x={x} y={yBase + tickTextOffsetY * dir}
                 textAnchor="middle"
-                fontSize={10}
+                fontSize={axisTickFontSize}
                 fill={axis.color || '#6b7280'}
+                className="font-gost"
               >
                 {formatTick(t)}
               </text>
@@ -69,8 +82,9 @@ export default function ChartAxes({
           x={primaryIds?.x === axis.id && !isTop ? innerW : innerW / 2}
           y={labelY}
           textAnchor={primaryIds?.x === axis.id && !isTop ? 'end' : 'middle'}
-          fontSize={12}
+          fontSize={axisLabelFontSize}
           fill={axis.color || '#6b7280'}
+          className="font-gost"
         >
           {axis.label}
         </text>
@@ -91,19 +105,24 @@ export default function ChartAxes({
 
     elements.push(
       <g key={`y-${axis.id}`}>
-        <line x1={xBase} y1={0} x2={xBase} y2={innerH} stroke={stroke} strokeWidth={1} />
+        <line x1={xBase} y1={innerH} x2={xBase} y2={0} stroke={stroke} strokeWidth={axisWidth} />
+        <polygon
+          points={`${xBase},${-arrowLen} ${xBase - arrowHalf},0 ${xBase + arrowHalf},0`}
+          fill={stroke}
+        />
         {(axis.show_ticks !== false) && ticks.map(t => {
           const y = scale(t)
           return (
             <g key={`yt-${axis.id}-${t}`}>
-              <line x1={xBase} y1={y} x2={xBase + 4 * dir} y2={y} stroke={stroke} strokeWidth={1} />
+              <line x1={xBase} y1={y} x2={xBase + 4 * dir} y2={y} stroke={stroke} strokeWidth={axisWidth} />
               <text
-                x={xBase + 8 * dir}
+                x={xBase + tickTextOffsetX * dir}
                 y={y}
-                dy={3}
+                dy={Math.round(axisTickFontSize * 0.3)}
                 textAnchor={isRight ? 'start' : 'end'}
-                fontSize={10}
+                fontSize={axisTickFontSize}
                 fill={axis.color || '#6b7280'}
+                className="font-gost"
               >
                 {formatTick(t)}
               </text>
@@ -115,8 +134,9 @@ export default function ChartAxes({
             x={-margin.left + 4}
             y={-8}
             textAnchor="start"
-            fontSize={12}
+            fontSize={axisLabelFontSize}
             fill={axis.color || '#6b7280'}
+            className="font-gost"
           >
             {axis.label}
           </text>
@@ -125,9 +145,10 @@ export default function ChartAxes({
             x={xBase + (isRight ? 42 : -42)}
             y={innerH / 2}
             textAnchor="middle"
-            fontSize={12}
+            fontSize={axisLabelFontSize}
             fill={axis.color || '#6b7280'}
             transform={`rotate(${isRight ? 90 : -90} ${xBase + (isRight ? 42 : -42)} ${innerH / 2})`}
+            className="font-gost"
           >
             {axis.label}
           </text>

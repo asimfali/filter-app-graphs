@@ -1,4 +1,7 @@
 /* eslint-disable react/prop-types */
+import { isCurveLabelPlacement } from '../../pages/fanchart/chartConfig'
+import ExactNumberInput from '../common/ExactNumberInput'
+
 export default function AnnotationsPanel({
   annotations = [],
   curves = [],
@@ -6,6 +9,7 @@ export default function AnnotationsPanel({
   onUpdate,
   onDelete,
 }) {
+  const visibleAnnotations = annotations.filter(a => !isCurveLabelPlacement(a))
   const curveLabel = (id) => {
     const curve = curves.find(c => String(c.id) === String(id))
     return curve ? (curve.label || curve.curve_type) : 'свободная'
@@ -16,7 +20,7 @@ export default function AnnotationsPanel({
                     bg-gray-50 dark:bg-neutral-800 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">
-          Выноски ({annotations.length})
+          Выноски ({visibleAnnotations.length})
         </div>
         <button
           type="button"
@@ -26,13 +30,13 @@ export default function AnnotationsPanel({
           + Выноска
         </button>
       </div>
-      {annotations.length === 0 && (
+      {visibleAnnotations.length === 0 && (
         <div className="text-[11px] text-gray-400">
-          Нет выносок. Кнопка добавляет подпись к выбранной точке/кривой; её можно перетаскивать на графике.
+          Нет выносок. Кнопка добавляет подпись к выбранной точке/кривой; её можно перетаскивать на графике или задать координаты X/Y.
         </div>
       )}
       <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
-        {annotations.map(a => (
+        {visibleAnnotations.map(a => (
           <div key={a.id}
             className="flex flex-wrap items-center gap-1.5 px-2 py-1.5 rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-900">
             <input
@@ -52,6 +56,41 @@ export default function AnnotationsPanel({
             <span className="text-[10px] text-gray-400 max-w-28 truncate" title="Якорь выноски">
               → {curveLabel(a.curve_id)}
             </span>
+            <span className="flex items-center gap-1 text-[10px] text-gray-400" title="Позиция выноски (X/Y в координатах оси)">
+              X
+              <ExactNumberInput
+                value={a.label?.x ?? 0}
+                step="any"
+                data-annotation-x="true"
+                onCommit={v => onUpdate?.(a.id, {
+                  label: { ...(a.label || {}), x: v, y: a.label?.y ?? 0 },
+                })}
+                className="w-14 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-600 dark:text-gray-300"
+              />
+              Y
+              <ExactNumberInput
+                value={a.label?.y ?? 0}
+                step="any"
+                data-annotation-y="true"
+                onCommit={v => onUpdate?.(a.id, {
+                  label: { ...(a.label || {}), x: a.label?.x ?? 0, y: v },
+                })}
+                className="w-14 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-600 dark:text-gray-300"
+              />
+            </span>
+            <label className="flex items-center gap-1 text-[10px] text-gray-400">
+              шрифт
+              <ExactNumberInput
+                value={a.font_size ?? 11}
+                min={6}
+                max={48}
+                step={1}
+                data-annotation-font-size="true"
+                onCommit={v => onUpdate?.(a.id, { font_size: v })}
+                title="Высота шрифта выноски"
+                className="w-11 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-600 dark:text-gray-300"
+              />
+            </label>
             <label className="flex items-center gap-1 text-[10px] text-gray-400" title="Показывать линию-указатель">
               <input
                 type="checkbox"

@@ -76,12 +76,110 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(container.querySelectorAll('circle')).toHaveLength(3)
   })
 
+  it('высота шрифта метки кривой берётся из настроек слоя', () => {
+    const layerSettings = normalizeLayerSettings({
+      layers: { PRESSURE: { label_font_size: 18 } },
+    })
+    const { container } = setup({ curves: [pressure], layerSettings })
+    const labelGroup = [...container.querySelectorAll('[data-chart-labels] > g')]
+      .find(g => g.textContent.includes('n=100'))
+    expect(labelGroup.querySelector('text').getAttribute('font-size')).toBe('18')
+  })
+
+  it('рисует стрелки осей и использует размеры/шрифты из axes.style', () => {
+    const styledAxes = normalizeAxes({
+      ...axes,
+      style: {
+        axis_line_width: 2, grid_major_width: 1.5, grid_minor_width: 0.7,
+        axis_arrow_length: 12, axis_arrow_width: 9,
+        axis_label_font_size: 16, axis_tick_font_size: 14,
+      },
+    })
+    const { container } = setup({ axes: styledAxes })
+    const polygons = container.querySelectorAll('polygon')
+    expect(polygons.length).toBeGreaterThanOrEqual(2)
+    expect(polygons[0].getAttribute('fill')).toBeTruthy()
+    // Длина стрелки 12: вершина X-оси на 12px правее внутреннего поля.
+    const xArrow = [...polygons].find(p => p.getAttribute('points')?.includes(',0 '))
+      ?? polygons[0]
+    expect(xArrow.getAttribute('points')).toContain('12')
+    const majorGrid = [...container.querySelectorAll('line')]
+      .find(el => el.getAttribute('stroke') === '#d1d5db')
+    expect(majorGrid?.getAttribute('stroke-width')).toBe('1.5')
+    const minorGrid = [...container.querySelectorAll('line')]
+      .find(el => el.getAttribute('stroke') === '#e5e7eb')
+    expect(minorGrid?.getAttribute('stroke-width')).toBe('0.7')
+    const texts = [...container.querySelectorAll('text')]
+    expect(texts.some(el => el.getAttribute('font-size') === '16')).toBe(true)
+    expect(texts.some(el => el.getAttribute('font-size') === '14')).toBe(true)
+  })
+
   it('толщина линии кривой берётся из настроек слоя', () => {
     const layerSettings = normalizeLayerSettings({
       layers: { PRESSURE: { line_width: 4 } },
     })
     const { container } = setup({ curves: [pressure], layerSettings })
     expect(container.querySelector('path.visx-linepath').getAttribute('stroke-width')).toBe('4')
+  })
+
+  it('автоматическую метку кривой можно перетаскивать в режиме просмотра', () => {
+    const onCurveLabelMove = vi.fn()
+    const onBeforeEdit = vi.fn()
+    const { container } = setup({
+      editable: false,
+      onCurveLabelMove,
+      onBeforeEdit,
+    })
+    const hit = container.querySelector('[data-curve-label-hit="p1"]')
+    expect(hit).toBeTruthy()
+    fireEvent.mouseDown(hit, { button: 0, clientX: 100, clientY: 100 })
+    fireEvent.mouseMove(window, { clientX: 140, clientY: 120 })
+    fireEvent.mouseUp(window, { clientX: 140, clientY: 120 })
+    expect(onBeforeEdit).toHaveBeenCalledTimes(1)
+    expect(onCurveLabelMove).toHaveBeenCalledTimes(1)
+    const [curveId, patch] = onCurveLabelMove.mock.calls[0]
+    expect(curveId).toBe('p1')
+    expect(Number.isFinite(patch.label.x)).toBe(true)
+    expect(Number.isFinite(patch.label.y)).toBe(true)
+    expect(Number.isFinite(patch.anchor.x)).toBe(true)
+  })
+
+  it('точку привязки метки кривой можно перетаскивать отдельно от подписи', () => {
+    const onCurveLabelMove = vi.fn()
+    const { container } = setup({
+      editable: false,
+      onCurveLabelMove,
+    })
+    const anchorHit = container.querySelector('[data-curve-label-anchor-hit="p1"]')
+    expect(anchorHit).toBeTruthy()
+    fireEvent.mouseDown(anchorHit, { button: 0, clientX: 100, clientY: 100 })
+    fireEvent.mouseMove(window, { clientX: 130, clientY: 125 })
+    fireEvent.mouseUp(window, { clientX: 130, clientY: 125 })
+    expect(onCurveLabelMove).toHaveBeenCalled()
+    const [curveId, patch] = onCurveLabelMove.mock.calls[0]
+    expect(curveId).toBe('p1')
+    expect(patch.anchor).toBeTruthy()
+    expect(patch.label).toBeTruthy()
+    expect(patch.anchor.x).not.toBeCloseTo(patch.label.x, 1)
+  })
+
+  it('сохранённая позиция метки кривой применяется и не рисуется как выноска', () => {
+    const { container } = setup({
+      editable: false,
+      onCurveLabelMove: vi.fn(),
+      annotations: [{
+        id: 'lp1', kind: 'curve_label', curve_id: 'p1',
+        anchor: { x: 5, y: 30 }, label: { x: 5, y: 30 },
+        text: '', color: '#111827', font_size: 11, show_leader: false,
+        layer_type: null,
+      }],
+    })
+    expect(container.querySelector('.fan-chart-annotation')).toBeNull()
+    const labelGroup = [...container.querySelectorAll('[data-chart-labels] > g')]
+      .find(g => g.textContent.includes('n=100'))
+    expect(labelGroup).toBeTruthy()
+    // linear X 0..10, innerW=571 (left=65, right=64) => x=5 -> 285.5
+    expect(Number(labelGroup.querySelector('text').getAttribute('x'))).toBeCloseTo(285.5, 1)
   })
 
   it('метки кривых рендерятся вне clipPath сетки и не перехватывают мышь', () => {
@@ -122,39 +220,24 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(hidden.container.querySelector('image')).toBeNull()
   })
 
-  it('в режиме трассировки кривые не перехватывают мышь: нет выделения и перетаскивания', () => {
-    const onDuplicateCurve = vi.fn()
-    const onCurveTranslated = vi.fn()
-    const onCurveClick = vi.fn()
+  it('в режиме трассировки скрыты наши кривые и метки — видна только подложка', () => {
     const { container } = setup({
       traceMode: true,
       traceAnchors: [],
-      onDuplicateCurve,
-      onCurveTranslated,
-      onCurveClick,
+      annotations: [{
+        id: 'a1', text: 'Выноска A1', curve_id: 'p1', point_index: 0,
+        anchor: { x: 2, y: 10 }, label: { x: 4, y: 20 },
+        color: '#111827', font_size: 11, show_leader: true, layer_type: 'PRESSURE',
+      }],
     })
     const content = container.querySelector('[data-chart-content]')
     expect(content.getAttribute('pointer-events')).toBe('none')
-
-    // Широкий невидимый контур тоже должен отключаться — раньше он перехватывал
-    // клик по кривой даже при pointer-events: none у родительской группы.
-    const hitAreas = container.querySelectorAll('[data-curve-hit-area]')
-    expect(hitAreas.length).toBeGreaterThan(0)
-    hitAreas.forEach(el => {
-      expect(el.getAttribute('pointer-events')).toBe('none')
-    })
-    fireEvent.click(hitAreas[0], { clientX: 100, clientY: 100 })
-    expect(onCurveClick).not.toHaveBeenCalled()
-
-    const path = container.querySelector('path.visx-linepath')
-    expect(path.getAttribute('pointer-events')).toBe('none')
-    fireEvent.mouseDown(path, { button: 0, ctrlKey: true, clientX: 100, clientY: 100 })
-    expect(onDuplicateCurve).not.toHaveBeenCalled()
-
-    fireEvent.mouseDown(path, { button: 0, clientX: 100, clientY: 100 })
-    fireEvent.mouseMove(window, { clientX: 140, clientY: 120 })
-    fireEvent.mouseUp(window, { clientX: 140, clientY: 120 })
-    expect(onCurveTranslated).not.toHaveBeenCalled()
+    // Нарисованные кривые, их точки/контуры, автоматические метки и выноски
+    // не показываем и не даём им перехватывать клики при трассировке.
+    expect(container.querySelectorAll('[data-curve-hit-area]')).toHaveLength(0)
+    expect(container.querySelectorAll('path.visx-linepath')).toHaveLength(0)
+    expect(container.querySelector('[data-chart-labels]')).toBeNull()
+    expect(container.querySelector('.fan-chart-annotation')).toBeNull()
   })
 
   it('click в режиме трассировки отдаёт координаты по первичным осям', () => {
@@ -328,12 +411,77 @@ describe('FanChartEditor — выноски', () => {
     })
     expect(getByText('Выноска A1')).toBeInTheDocument()
     const g = container.querySelector('[data-annotation-id="a1"]')
-    fireEvent.mouseDown(g, { clientX: 100, clientY: 100 })
+    const hit = g.querySelector('[data-annotation-hit="true"]')
+    fireEvent.mouseDown(hit, { clientX: 100, clientY: 100 })
     fireEvent.mouseMove(window, { clientX: 120, clientY: 130 })
     fireEvent.mouseUp(window)
     expect(onUpdateAnnotation).toHaveBeenCalled()
     const [id, patch] = onUpdateAnnotation.mock.calls[0]
     expect(id).toBe('a1')
     expect(patch.label.x).not.toBe(4)
+  })
+
+  it('выноску можно перетаскивать и в режиме просмотра', () => {
+    const onUpdateAnnotation = vi.fn()
+    const annotation = {
+      id: 'a1', text: 'Выноска A1', curve_id: 'p1', point_index: 0,
+      anchor: { x: 2, y: 10 }, label: { x: 4, y: 20 },
+      color: '#111827', font_size: 11, show_leader: true, layer_type: 'PRESSURE',
+    }
+    const { container } = setup({
+      editable: false,
+      annotationsEditable: true,
+      annotations: [annotation],
+      onUpdateAnnotation,
+    })
+    const hit = container.querySelector('[data-annotation-id="a1"] [data-annotation-hit="true"]')
+    expect(hit).toBeTruthy()
+    fireEvent.mouseDown(hit, { clientX: 100, clientY: 100 })
+    fireEvent.mouseMove(window, { clientX: 140, clientY: 120 })
+    fireEvent.mouseUp(window)
+    expect(onUpdateAnnotation).toHaveBeenCalled()
+    expect(onUpdateAnnotation.mock.calls[0][1].label.x).not.toBe(4)
+  })
+
+  it('точку привязки выноски можно перетащить на нужную линию', () => {
+    const onUpdateAnnotation = vi.fn()
+    const annotation = {
+      id: 'a1', text: 'Выноска A1', curve_id: 'p1', point_index: 0,
+      anchor: { x: 2, y: 10 }, label: { x: 4, y: 20 },
+      color: '#111827', font_size: 11, show_leader: true, layer_type: 'PRESSURE',
+    }
+    const { container } = setup({
+      annotations: [annotation],
+      onUpdateAnnotation,
+    })
+    const anchorHit = container.querySelector('[data-annotation-anchor="a1"]')
+    expect(anchorHit).toBeTruthy()
+    fireEvent.mouseDown(anchorHit, { clientX: 100, clientY: 100 })
+    fireEvent.mouseMove(window, { clientX: 130, clientY: 125 })
+    fireEvent.mouseUp(window)
+    expect(onUpdateAnnotation).toHaveBeenCalled()
+    const [id, patch] = onUpdateAnnotation.mock.calls.at(-1)
+    expect(id).toBe('a1')
+    expect(patch.point_index).toBeNull()
+    expect(patch.anchor).toBeTruthy()
+    expect(patch.anchor.x).not.toBe(2)
+  })
+
+  it('оформляет выноску как подпись на белой подложке вне clipPath сетки', () => {
+    const annotation = {
+      id: 'a1', text: 'Выноска A1', curve_id: 'p1', point_index: 0,
+      anchor: { x: 2, y: 10 }, label: { x: 4, y: 20 },
+      color: '#111827', font_size: 11, show_leader: true, layer_type: 'PRESSURE',
+    }
+    const { container } = setup({
+      annotations: [annotation],
+      onUpdateAnnotation: vi.fn(),
+    })
+    const g = container.querySelector('[data-annotation-id="a1"]')
+    expect(g.closest('[clip-path]')).toBeNull()
+    expect(g.querySelectorAll('line')).toHaveLength(1)
+    const whiteRect = [...g.querySelectorAll('rect')].find(el => el.getAttribute('fill') === 'white')
+    expect(whiteRect).toBeTruthy()
+    expect(whiteRect.getAttribute('class') || '').not.toContain('dark:fill-neutral-900')
   })
 })
