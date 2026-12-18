@@ -220,6 +220,44 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.chartData[0].id).toBe(555)
   })
 
+  it('после сохранения обновляет карточку в списке и следующий выбор грузит свежий detail', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    const created = {
+      id: 'new_100', product_external_id: 'P-new', d_ratio: 1, temperature: 20,
+      source_page: null, xDomain: [0.3, 2], yDomain: [60, 1000], scaleType: 'log',
+      curves: [],
+    }
+    act(() => { result.current.handleChartCreated(created) })
+    act(() => {
+      result.current.handleCurveAdded({
+        id: 'curve_x', curve_type: 'PRESSURE', label: 'n=1',
+        points: [{ x: 1, y: 2 }],
+      })
+    })
+    selectionApi.fanChartCreate.mockResolvedValue(ok({ id: 500 }))
+    selectionApi.fanChartSave.mockResolvedValue(ok({
+      success: true,
+      data: { curves: [{ id: 555, client_id: 'curve_x' }] },
+    }))
+
+    await act(async () => { await result.current.handleSave() })
+
+    const entry = result.current.charts.find(c => String(c.id) === '500')
+    expect(entry).toBeTruthy()
+    expect(entry.product_external_id).toBe('P-new')
+    // В списке не кэшируем кривые, иначе возврат к графику покажет старые данные.
+    expect(entry.curves).toBeUndefined()
+
+    const freshDetail = {
+      ...chart1, id: 500, product_external_id: 'P-new',
+      curves: [{ ...chart1.curves[0], label: 'n=2900' }],
+    }
+    selectionApi.fanChartDetail.mockResolvedValue(ok(freshDetail))
+    await act(async () => { await result.current.handleSelectChart(entry) })
+    expect(selectionApi.fanChartDetail).toHaveBeenCalledWith(500)
+    expect(result.current.chartData[0].label).toBe('n=2900')
+  })
+
   it('применение трёхлинейной калибровки вычисляет границы осей по нижней границе и шагу', async () => {
     const { result } = renderHook(() => useFanChartData())
     await act(async () => { await result.current.handleSelectChart(chart2) })
@@ -347,5 +385,7 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(res.ok).toBe(true)
     expect(selectionApi.fanChartDuplicate).toHaveBeenCalledWith(1, { product_external_id: '' })
     expect(result.current.selectedChart.id).toBe(77)
+    // Копия в списке тоже без кэша кривых — при повторном выборе подтянется detail.
+    expect(result.current.charts.find(c => String(c.id) === '77')?.curves).toBeUndefined()
   })
 })
