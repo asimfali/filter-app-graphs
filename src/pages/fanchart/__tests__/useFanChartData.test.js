@@ -40,6 +40,7 @@ const chart2 = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
 })
 
 describe('useFanChartData — кривые и выноски', () => {
@@ -339,6 +340,37 @@ describe('useFanChartData — кривые и выноски', () => {
     act(() => { result.current.handleSelectLayer('EFFICIENCY') })
     expect(result.current.activeLayer).toBe('EFFICIENCY')
     expect(result.current.activeCurveId).toBeNull()
+  })
+
+  it('настройки слоёв запоминаются глобально и применяются к другим графикам', async () => {
+    const { result, unmount } = renderHook(() => useFanChartData())
+    act(() => {
+      result.current.setLayerSettings(prev => ({
+        ...prev,
+        layers: {
+          ...prev.layers,
+          POWER: { ...prev.layers.POWER, line_width: 5, suffix: 'Вт' },
+        },
+      }))
+    })
+    expect(result.current.layerSettings.layers.POWER.line_width).toBe(5)
+    const stored = JSON.parse(localStorage.getItem('fanchart_layer_settings_v1'))
+    expect(stored.layers.POWER.line_width).toBe(5)
+    expect(stored.layers.POWER.suffix).toBe('Вт')
+    unmount()
+
+    const second = renderHook(() => useFanChartData())
+    expect(second.result.current.layerSettings.layers.POWER.line_width).toBe(5)
+    expect(second.result.current.layerSettings.layers.POWER.suffix).toBe('Вт')
+
+    await act(async () => {
+      await second.result.current.handleSelectChart({
+        ...chart1,
+        layer_settings: { layers: { POWER: { line_width: 2, suffix: 'кВт' } } },
+      })
+    })
+    expect(second.result.current.layerSettings.layers.POWER.line_width).toBe(5)
+    expect(second.result.current.layerSettings.layers.POWER.suffix).toBe('Вт')
   })
 
   it('ширина графика не раздувается legacy scale_ratio сверх области редактора', async () => {
