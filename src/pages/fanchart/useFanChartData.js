@@ -35,6 +35,14 @@ function tempId(prefix = 'curve_') {
   return `${prefix}${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
 }
 
+// Запись графика для списка: без кривых и деталей редактора, чтобы при
+// следующем выборе из списка всегда загружался свежий detail с сервера.
+function chartListEntry(chart, patch = {}) {
+  const entry = { ...(chart || {}), ...patch }
+  delete entry.curves
+  return entry
+}
+
 function sortRecentCharts(list) {
   return [...list].sort((a, b) => {
     const ta = Date.parse(a.updated_at ?? a.created_at ?? '')
@@ -983,6 +991,43 @@ export default function useFanChartData() {
     const { ok, data } = await selectionApi.fanChartSave(chartId, payload)
     const savedOk = ok && data?.success !== false
     if (savedOk) {
+      // Сразу обновляем карточку в списке/последних графиках: свежие
+      // метаданные и порядок, но без кэша кривых — при возврате к графику
+      // detail перечитается с сервера.
+      const savedEntry = chartListEntry(chart, {
+        id: chartId,
+        product_external_id: payload.product_external_id,
+        d_ratio: payload.d_ratio,
+        temperature: payload.temperature,
+        rpm: payload.rpm,
+        source_page: payload.source_page,
+        x_min: payload.x_min,
+        x_max: payload.x_max,
+        y_min: payload.y_min,
+        y_max: payload.y_max,
+        scale_type: payload.scale_type,
+        x_label: payload.x_label,
+        y_label: payload.y_label,
+        x_scale_factor: payload.x_scale_factor,
+        y_scale_factor: payload.y_scale_factor,
+        display_factor_x: payload.display_factor_x,
+        display_factor_y: payload.display_factor_y,
+        axes: payload.axes,
+        layer_settings: payload.layer_settings,
+        background_calibration: payload.background_calibration,
+        annotations: payload.annotations,
+        updated_at: new Date().toISOString(),
+      })
+      setCharts(prev => {
+        const idx = prev.findIndex(c => String(c.id) === String(chartId))
+        const next = idx >= 0
+          ? prev.map((c, i) => (i === idx ? chartListEntry(c, savedEntry) : c))
+          : [...prev, savedEntry]
+        return isRecentList ? sortRecentCharts(next).slice(0, 10) : next
+      })
+      if (selectedChart && String(selectedChart.id) === String(chartId)) {
+        setSelectedChart(prev => (prev ? { ...prev, ...savedEntry } : prev))
+      }
       const resultData = data?.data ?? data
       const mapping = Array.isArray(resultData?.curves) ? resultData.curves : []
       let nextChartData = chartData || []
@@ -1060,7 +1105,7 @@ export default function useFanChartData() {
       if (detail.ok) chart = detail.data
     }
     const withId = { ...chart, id: chart.id }
-    setCharts(prev => [...prev, withId])
+    setCharts(prev => [...prev, chartListEntry(withId)])
     await handleSelectChart(withId)
     return { ok: true, chart: withId }
   }
