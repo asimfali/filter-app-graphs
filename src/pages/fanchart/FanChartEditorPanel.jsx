@@ -1,5 +1,5 @@
 /* eslint-disable react/prop-types */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import FanChartEditor from '../../components/common/FanChartEditor'
 import ConfirmModal from '../../components/common/ConfirmModal'
 import NetworkCurvePanel from '../../components/fanchart/NetworkCurvePanel'
@@ -20,6 +20,11 @@ import { selectionApi } from '../../api/selection'
 import { getPrimaryAxes } from './chartMath'
 import { ensureCurveLabel, getCurveLabelPlaceholder } from './chartConfig'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
+import {
+  imageDataToObjectUrl,
+  loadImagePixels,
+  removeGridLines,
+} from './imageTracing'
 
 export default function FanChartEditorPanel({ editor }) {
   const [showDuplicate, setShowDuplicate] = useState(false)
@@ -30,7 +35,45 @@ export default function FanChartEditorPanel({ editor }) {
   const [labelPickLoading, setLabelPickLoading] = useState(false)
   const [labelPickError, setLabelPickError] = useState(null)
   const [, setOcrCacheVersion] = useState(0)
+  const [traceBackgroundUrl, setTraceBackgroundUrl] = useState(null)
   const cachedOcrItems = editor.backgroundImage ? getCachedOcr(editor.backgroundImage) : []
+
+  // В режиме трассировки показываем подложку без линий сетки: исходный файл
+  // не меняется, очищенная копия живёт только на время трассировки.
+  useEffect(() => {
+    const shouldClean = Boolean(
+      editor.mode === 'edit'
+      && editor.traceMode
+      && editor.backgroundImage
+      && editor.backgroundCalibration,
+    )
+    if (!shouldClean) {
+      setTraceBackgroundUrl(null)
+      return undefined
+    }
+    let cancelled = false
+    let objectUrl = null
+    setTraceBackgroundUrl(null)
+    ;(async () => {
+      try {
+        const pixels = await loadImagePixels(editor.backgroundImage)
+        const clean = removeGridLines(pixels, editor.backgroundCalibration)
+        const url = await imageDataToObjectUrl(clean)
+        if (cancelled) {
+          if (url) URL.revokeObjectURL(url)
+          return
+        }
+        objectUrl = url
+        setTraceBackgroundUrl(url)
+      } catch {
+        if (!cancelled) setTraceBackgroundUrl(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [editor.mode, editor.traceMode, editor.backgroundImage, editor.backgroundCalibration])
 
   const handlePickOcrAt = async ({ px, py }) => {
     if (!editor.backgroundImage || editor.activeCurveId == null || labelPickLoading) return
@@ -545,11 +588,16 @@ export default function FanChartEditorPanel({ editor }) {
                   snapEnabled={snapEnabled}
                   selectedPoint={editor.mode === 'edit' ? editor.selectedPoint : null}
                   onSelectPoint={editor.mode === 'edit' ? editor.handleSelectPoint : null}
-                  backgroundImage={editor.backgroundImage}
+                  backgroundImage={
+                    editor.mode === 'edit' && editor.traceMode && traceBackgroundUrl
+                      ? traceBackgroundUrl
+                      : editor.backgroundImage
+                  }
                   backgroundCalibration={editor.backgroundCalibration}
                   backgroundVisible={editor.mode === 'edit' && editor.showBackground}
                   backgroundOpacity={editor.backgroundOpacity}
                   traceMode={editor.mode === 'edit' && editor.traceMode}
+                  traceShowCurves={editor.traceResultVisible}
                   traceAnchors={editor.traceAnchors}
                   tracePreview={editor.tracePreview}
                   onTraceClick={(pt) => editor.setTraceAnchors(prev => [...prev, pt])}

@@ -69,6 +69,44 @@ function makeCanvas(width, height) {
   }
 }
 
+describe('removeGridLines', () => {
+  it('убирает длинные линии сетки, сохраняя кривую', async () => {
+    const { removeGridLines } = await import('../imageTracing')
+    const { image, drawLine, drawPath } = makeCanvas(160, 120)
+    const grid = [120, 120, 120]
+    for (let y = 20; y < 120; y += 20) drawLine(5, y, 154, y, grid, 1)
+    for (let x = 20; x < 160; x += 20) drawLine(x, 5, x, 114, grid, 1)
+    const curvePts = []
+    for (let x = 10; x <= 150; x += 2) {
+      curvePts.push({ x, y: 60 + 25 * Math.sin((x - 10) / 140 * Math.PI) })
+    }
+    drawPath(curvePts, [20, 20, 20], 3)
+    const clean = removeGridLines(image, null)
+    // Горизонтальная линия сетки вне кривой стала светлой.
+    const idx = (20 * 160 + 100) * 4
+    expect(clean.data[idx]).toBeGreaterThan(230)
+    // Кривая осталась тёмной.
+    const curveY = Math.round(60 + 25 * Math.sin((100 - 10) / 140 * Math.PI))
+    const cidx = (curveY * 160 + 100) * 4
+    expect(clean.data[cidx]).toBeLessThan(80)
+  })
+})
+
+describe('smoothPath', () => {
+  it('сглаживает пиксельную лесенку, сохраняя концы', async () => {
+    const { smoothPath } = await import('../imageTracing')
+    const pts = []
+    for (let i = 0; i <= 20; i++) {
+      pts.push({ x: i, y: (i % 2 === 0 ? 0 : 3) })
+    }
+    const smoothed = smoothPath(pts, 3)
+    expect(smoothed[0]).toEqual(pts[0])
+    expect(smoothed[smoothed.length - 1]).toEqual(pts[pts.length - 1])
+    const mid = smoothed[10]
+    expect(Math.abs(mid.y - 1.5)).toBeLessThan(1.4)
+  })
+})
+
 describe('simplifyPolyline', () => {
   it('убирает промежуточные точки на прямой и оставляет излом', () => {
     const pts = [
