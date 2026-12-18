@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import Modal from '../common/Modal'
 import Field from './Field'
+import { parseIntLocale, parseLocaleNumber } from '../../utils/localeNumber'
 
 export default function CreateChartModal({ productExternalId, onCreated, onClose }) {
   const [form, setForm] = useState({
@@ -20,11 +21,11 @@ export default function CreateChartModal({ productExternalId, onCreated, onClose
     const chart = {
       id: `new_${Date.now()}`,
       product_external_id: form.productExternalId.trim(),
-      d_ratio: parseFloat(form.d_ratio),
-      temperature: parseFloat(form.temperature),
-      source_page: form.source_page ? parseInt(form.source_page) : null,
-      xDomain: [parseFloat(form.xMin), parseFloat(form.xMax)],
-      yDomain: [parseFloat(form.yMin), parseFloat(form.yMax)],
+      d_ratio: parseLocaleNumber(form.d_ratio),
+      temperature: parseLocaleNumber(form.temperature),
+      source_page: form.source_page ? parseIntLocale(form.source_page) : null,
+      xDomain: [parseLocaleNumber(form.xMin), parseLocaleNumber(form.xMax)],
+      yDomain: [parseLocaleNumber(form.yMin), parseLocaleNumber(form.yMax)],
       scaleType: form.scaleType,
       curves: [],
     }

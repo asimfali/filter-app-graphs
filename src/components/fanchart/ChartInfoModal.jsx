@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import Modal from '../common/Modal'
 import Field from './Field'
+import { parseIntLocale, parseLocaleNumber } from '../../utils/localeNumber'
 
 export default function ChartInfoModal({ chart, onSave, onClose }) {
   const [form, setForm] = useState({
@@ -16,10 +17,10 @@ export default function ChartInfoModal({ chart, onSave, onClose }) {
 
   const handleSave = () => {
     setError(null)
-    const dRatio = form.d_ratio === '' ? null : parseFloat(form.d_ratio)
-    const temperature = form.temperature === '' ? null : parseFloat(form.temperature)
-    const rpm = form.rpm === '' ? null : parseInt(form.rpm, 10)
-    const sourcePage = form.source_page === '' ? null : parseInt(form.source_page, 10)
+    const dRatio = form.d_ratio === '' ? null : parseLocaleNumber(form.d_ratio)
+    const temperature = form.temperature === '' ? null : parseLocaleNumber(form.temperature)
+    const rpm = form.rpm === '' ? null : parseIntLocale(form.rpm)
+    const sourcePage = form.source_page === '' ? null : parseIntLocale(form.source_page)
     if (dRatio != null && !Number.isFinite(dRatio)) {
       setError('D/Dном должно быть числом')
       return

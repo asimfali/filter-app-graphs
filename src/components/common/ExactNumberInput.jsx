@@ -1,13 +1,15 @@
 /* eslint-disable react/prop-types */
 import { useEffect, useRef, useState } from 'react'
+import { parseLocaleNumber } from '../../utils/localeNumber'
 
 // Числовой ввод без ползунка: значение можно набрать точно, в т.ч. несколько
-// цифр подряд, не перезаписывая поле на каждом символе.
+// цифр подряд и дробное через точку или запятую («0.1» / «0,1»).
 export default function ExactNumberInput({
   value,
   min = -Infinity,
   max = Infinity,
   step = 1,
+  allowEmpty = false,
   onCommit,
   className = '',
   title,
@@ -21,7 +23,12 @@ export default function ExactNumberInput({
   }, [value])
 
   const commit = (raw) => {
-    const v = parseFloat(String(raw).replace(',', '.'))
+    if (allowEmpty && String(raw).trim() === '') {
+      setDraft('')
+      if (value !== null && value !== '') onCommit?.(null)
+      return
+    }
+    const v = parseLocaleNumber(raw)
     if (!Number.isFinite(v)) {
       setDraft(String(value ?? ''))
       return
@@ -33,11 +40,10 @@ export default function ExactNumberInput({
 
   return (
     <input
-      type="number"
-      min={Number.isFinite(min) ? min : undefined}
-      max={Number.isFinite(max) ? max : undefined}
+      type="text"
+      inputMode="decimal"
       {...rest}
-      step={step}
+      data-step={step}
       value={draft}
       title={title}
       className={className}
@@ -45,7 +51,8 @@ export default function ExactNumberInput({
       onChange={e => {
         const raw = e.target.value
         setDraft(raw)
-        const v = parseFloat(raw.replace(',', '.'))
+        if (allowEmpty && raw.trim() === '') return
+        const v = parseLocaleNumber(raw)
         if (Number.isFinite(v) && v >= min && v <= max) onCommit?.(v)
       }}
       onBlur={e => {

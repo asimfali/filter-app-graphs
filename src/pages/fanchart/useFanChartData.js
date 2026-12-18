@@ -968,29 +968,49 @@ export default function useFanChartData() {
     await doSaveCurves(selectedChart.id, selectedChart)
   }
 
-  const doSaveCurves = async (chartId, chart) => {
-    setSaving(true)
-    const xSF = chart.x_scale_factor ?? 1.0
-    const ySF = chart.y_scale_factor ?? 1.0
-    const dFX = chart.display_factor_x ?? 1.0
-    const dFY = chart.display_factor_y ?? 1.0
+  // Единый сборщик payload для сохранения графика и «Сохранить как копию».
+  // remapAllCurves: в копии все кривые создаются заново (id=null + client_id),
+  // а ссылки выносок/позиций меток переводятся на новые client_id.
+  const buildSavePayload = (chart, { remapAllCurves = false } = {}) => {
     const { xAxis, yAxis } = getPrimaryAxes(axes)
-    const xMin = chart.x_min ?? xAxis?.min ?? chart.xDomain?.[0] ?? 0.3
-    const xMax = chart.x_max ?? xAxis?.max ?? chart.xDomain?.[1] ?? 2.0
-    const yMin = chart.y_min ?? yAxis?.min ?? chart.yDomain?.[0] ?? 60
-    const yMax = chart.y_max ?? yAxis?.max ?? chart.yDomain?.[1] ?? 1000
-    const scaleType = chart.scaleType ?? chart.scale_type ?? yAxis?.scale_type ?? 'log'
-    const xLabel = chart.x_label ?? xAxis?.label ?? 'Q, тыс.м³/ч'
-    const yLabel = chart.y_label ?? yAxis?.label ?? 'Pv, Па'
+    const curves = chartData || []
+    let curveIdMap = null
+    if (remapAllCurves) {
+      curveIdMap = new Map()
+      for (const c of curves) curveIdMap.set(String(c.id), tempId('curve_'))
+    }
 
-    const tempCurveIds = new Set(
-      (chartData || []).filter(c => isTempId(c.id)).map(c => String(c.id)),
-    )
-    const annotationRefsTempCurve = (a) => (
-      a.curve_id != null && tempCurveIds.has(String(a.curve_id))
-    )
-    const safeAnnotations = annotations.filter(a => !annotationRefsTempCurve(a))
-    const deferredAnnotations = safeAnnotations.length !== annotations.length
+    let payloadAnnotations
+    let deferredAnnotations = false
+    if (curveIdMap) {
+      payloadAnnotations = (annotations || []).map(a => {
+        if (a.curve_id == null) return a
+        const mapped = curveIdMap.get(String(a.curve_id))
+        return mapped
+          ? { ...a, curve_id: mapped }
+          : { ...a, curve_id: null, point_index: null }
+      })
+    } else {
+      const tempCurveIds = new Set(
+        curves.filter(c => isTempId(c.id)).map(c => String(c.id)),
+      )
+      payloadAnnotations = (annotations || []).filter(a => !(
+        a.curve_id != null && tempCurveIds.has(String(a.curve_id))
+      ))
+      deferredAnnotations = payloadAnnotations.length !== (annotations || []).length
+    }
+
+    const serializeCurve = (c, id, clientId) => ({
+      id,
+      client_id: clientId,
+      curve_type: c.curve_type,
+      label: c.label,
+      param_value: c.param_value ?? null,
+      param_unit: c.param_unit ?? '',
+      color: c.color ?? '',
+      interpolation: c.interpolation ?? 'spline',
+      points: (c.points || []).map(p => ({ x: p.x, y: p.y })),
+    })
 
     const payload = {
       product_external_id: chart.product_external_id ?? '',
@@ -1001,33 +1021,33 @@ export default function useFanChartData() {
       // chart.x_min и т.п. отсутствуют сразу после создания нового графика (там только
       // xDomain/yDomain из CreateChartModal) — падать в них, а не в дефолты, иначе только
       // что сохранённые границы графика молча перезатираются обратно на 0.3/2/60/1000
-      x_min: xMin,
-      x_max: xMax,
-      y_min: yMin,
-      y_max: yMax,
-      scale_type: scaleType,
-      x_label: xLabel,
-      y_label: yLabel,
-      x_scale_factor: xSF,
-      y_scale_factor: ySF,
-      display_factor_x: dFX,
-      display_factor_y: dFY,
+      x_min: chart.x_min ?? xAxis?.min ?? chart.xDomain?.[0] ?? 0.3,
+      x_max: chart.x_max ?? xAxis?.max ?? chart.xDomain?.[1] ?? 2.0,
+      y_min: chart.y_min ?? yAxis?.min ?? chart.yDomain?.[0] ?? 60,
+      y_max: chart.y_max ?? yAxis?.max ?? chart.yDomain?.[1] ?? 1000,
+      scale_type: chart.scaleType ?? chart.scale_type ?? yAxis?.scale_type ?? 'log',
+      x_label: chart.x_label ?? xAxis?.label ?? 'Q, тыс.м³/ч',
+      y_label: chart.y_label ?? yAxis?.label ?? 'Pv, Па',
+      x_scale_factor: chart.x_scale_factor ?? 1.0,
+      y_scale_factor: chart.y_scale_factor ?? 1.0,
+      display_factor_x: chart.display_factor_x ?? 1.0,
+      display_factor_y: chart.display_factor_y ?? 1.0,
       axes,
       layer_settings: layerSettings,
       background_calibration: backgroundCalibration ?? {},
-      annotations: safeAnnotations,
-      curves: (chartData || []).map(c => ({
-        id: isTempId(c.id) ? null : c.id,
-        client_id: isTempId(c.id) ? c.id : undefined,
-        curve_type: c.curve_type,
-        label: c.label,
-        param_value: c.param_value ?? null,
-        param_unit: c.param_unit ?? '',
-        color: c.color ?? '',
-        interpolation: c.interpolation ?? 'spline',
-        points: (c.points || []).map(p => ({ x: p.x, y: p.y })),
-      })),
+      annotations: payloadAnnotations,
+      curves: curves.map(c => (
+        curveIdMap
+          ? serializeCurve(c, null, curveIdMap.get(String(c.id)))
+          : serializeCurve(c, isTempId(c.id) ? null : c.id, isTempId(c.id) ? c.id : undefined)
+      )),
     }
+    return { payload, deferredAnnotations }
+  }
+
+  const doSaveCurves = async (chartId, chart) => {
+    setSaving(true)
+    const { payload, deferredAnnotations } = buildSavePayload(chart)
 
     const { ok, data } = await selectionApi.fanChartSave(chartId, payload)
     const savedOk = ok && data?.success !== false
@@ -1132,58 +1152,6 @@ export default function useFanChartData() {
     setEditTool('add')
   }
 
-  const buildSaveAsCopyPayload = (chart) => {
-    const xSF = chart.x_scale_factor ?? 1.0
-    const ySF = chart.y_scale_factor ?? 1.0
-    const dFX = chart.display_factor_x ?? 1.0
-    const dFY = chart.display_factor_y ?? 1.0
-    const { xAxis, yAxis } = getPrimaryAxes(axes)
-    const curveIdMap = new Map()
-    for (const c of chartData || []) {
-      curveIdMap.set(String(c.id), tempId('curve_'))
-    }
-    const mappedAnnotations = (annotations || []).map(a => {
-      if (a.curve_id == null) return a
-      const mapped = curveIdMap.get(String(a.curve_id))
-      return mapped
-        ? { ...a, curve_id: mapped }
-        : { ...a, curve_id: null, point_index: null }
-    })
-    return {
-      product_external_id: chart.product_external_id ?? '',
-      ...(chart.d_ratio != null ? { d_ratio: chart.d_ratio } : {}),
-      ...(chart.temperature != null ? { temperature: chart.temperature } : {}),
-      rpm: chart.rpm ?? null,
-      source_page: chart.source_page ?? null,
-      x_min: chart.x_min ?? xAxis?.min ?? chart.xDomain?.[0] ?? 0.3,
-      x_max: chart.x_max ?? xAxis?.max ?? chart.xDomain?.[1] ?? 2.0,
-      y_min: chart.y_min ?? yAxis?.min ?? chart.yDomain?.[0] ?? 60,
-      y_max: chart.y_max ?? yAxis?.max ?? chart.yDomain?.[1] ?? 1000,
-      scale_type: chart.scaleType ?? chart.scale_type ?? yAxis?.scale_type ?? 'log',
-      x_label: chart.x_label ?? xAxis?.label ?? 'Q, тыс.м³/ч',
-      y_label: chart.y_label ?? yAxis?.label ?? 'Pv, Па',
-      x_scale_factor: xSF,
-      y_scale_factor: ySF,
-      display_factor_x: dFX,
-      display_factor_y: dFY,
-      axes,
-      layer_settings: layerSettings,
-      background_calibration: backgroundCalibration ?? {},
-      annotations: mappedAnnotations,
-      curves: (chartData || []).map(c => ({
-        id: null,
-        client_id: curveIdMap.get(String(c.id)),
-        curve_type: c.curve_type,
-        label: c.label,
-        param_value: c.param_value ?? null,
-        param_unit: c.param_unit ?? '',
-        color: c.color ?? '',
-        interpolation: c.interpolation ?? 'spline',
-        points: (c.points || []).map(p => ({ x: p.x, y: p.y })),
-      })),
-    }
-  }
-
   const handleDuplicateChart = async (overrides = {}) => {
     if (!selectedChart?.id || String(selectedChart.id).startsWith('new_')) {
       return { ok: false, data: null }
@@ -1204,7 +1172,8 @@ export default function useFanChartData() {
     // включая ещё не сохранённые изменения исходного графика.
     try {
       const copyChart = { ...selectedChart, ...withId, id: withId.id }
-      const saved = await selectionApi.fanChartSave(withId.id, buildSaveAsCopyPayload(copyChart))
+      const { payload: copyPayload } = buildSavePayload(copyChart, { remapAllCurves: true })
+      const saved = await selectionApi.fanChartSave(withId.id, copyPayload)
       if (saved?.ok && saved.data?.success !== false) {
         const fresh = await selectionApi.fanChartDetail(withId.id)
         if (fresh?.ok && fresh.data) withId = { ...fresh.data, id: withId.id }

@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import Modal from '../common/Modal'
 import Field from './Field'
+import { parseIntLocale, parseLocaleNumber } from '../../utils/localeNumber'
 
 export default function DuplicateChartModal({ chart, loading, onConfirm, onClose }) {
   const [form, setForm] = useState({
@@ -19,10 +20,10 @@ export default function DuplicateChartModal({ chart, loading, onConfirm, onClose
     // Всегда передаём product_external_id (в т.ч. пустой), иначе бэкенд
     // унаследует исходное изделие и упрётся в unique constraint.
     const payload = { product_external_id: form.product_external_id.trim() }
-    if (form.d_ratio !== '') payload.d_ratio = parseFloat(form.d_ratio)
-    if (form.temperature !== '') payload.temperature = parseFloat(form.temperature)
-    if (form.rpm !== '') payload.rpm = parseInt(form.rpm, 10)
-    if (form.source_page !== '') payload.source_page = parseInt(form.source_page, 10)
+    if (form.d_ratio !== '') payload.d_ratio = parseLocaleNumber(form.d_ratio)
+    if (form.temperature !== '') payload.temperature = parseLocaleNumber(form.temperature)
+    if (form.rpm !== '') payload.rpm = parseIntLocale(form.rpm)
+    if (form.source_page !== '') payload.source_page = parseIntLocale(form.source_page)
     const res = await onConfirm(payload)
     if (res && res.ok === false) {
       const msg = res.data?.error?.message || 'Не удалось сохранить копию графика'
