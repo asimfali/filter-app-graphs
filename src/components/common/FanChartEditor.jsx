@@ -162,7 +162,7 @@ export default function FanChartEditor({
     return {
       top: topCount > 0 ? 20 + topCount * 34 + (topCount - 1) * 26 : 20,
       right: Math.max(40, rightMargin, rightCount > 0 ? 64 + (rightCount - 1) * 56 : 0),
-      bottom: 60 + Math.max(0, bottomCount - 1) * 36,
+      bottom: 60 + Math.max(0, bottomCount - 1) * 44,
       left: 65 + Math.max(0, leftCount - 1) * 56,
     }
   }, [rightMargin, resolvedAxes])

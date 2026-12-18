@@ -15,7 +15,7 @@ function TicksForAxis({ axis, scale, domain }) {
  * Первичные оси сохраняют привычное расположение подписей.
  */
 export default function ChartAxes({
-  axes, scales, domains, innerW, innerH, primaryIds,
+  axes, scales, domains, innerW, innerH,
 }) {
   if (!axes?.items?.length) return null
   const style = axes.style ?? {}
@@ -46,12 +46,13 @@ export default function ChartAxes({
     const domain = domains[axis.id] ?? [axis.min, axis.max]
     if (!scale || !domain) return
     const ticks = TicksForAxis({ axis, scale, domain })
-    const extraOffset = idx * 28
+    const extraOffset = idx * 44
     const yBase = isTop ? 0 - extraOffset : innerH + extraOffset
     const dir = isTop ? -1 : 1
+    // Подпись оси X — у правой стрелки, вплотную к своим тикам.
     const labelY = isTop
-      ? yBase - 26 - extraOffset
-      : innerH + 42 + extraOffset + (idx > 0 ? 15 : 0)
+      ? yBase - tickTextOffsetY - axisLabelFontSize - 2
+      : yBase + tickTextOffsetY + axisLabelFontSize + 2
     const stroke = axis.color || '#9ca3af'
 
     elements.push(
@@ -79,9 +80,9 @@ export default function ChartAxes({
           )
         })}
         <text
-          x={primaryIds?.x === axis.id && !isTop ? innerW : innerW / 2}
+          x={innerW}
           y={labelY}
-          textAnchor={primaryIds?.x === axis.id && !isTop ? 'end' : 'middle'}
+          textAnchor="end"
           fontSize={axisLabelFontSize}
           fill={axis.color || '#6b7280'}
           className="font-gost"
@@ -101,8 +102,12 @@ export default function ChartAxes({
     const xBase = isRight ? innerW + 10 + extraOffset : -(extraOffset)
     const dir = isRight ? 1 : -1
     const stroke = axis.color || '#9ca3af'
-    const tickLabelOffset = tickTextOffsetX + Math.ceil(axisTickFontSize * 1.6)
-    const labelOffset = Math.max(34, tickLabelOffset + Math.ceil(axisLabelFontSize * 0.7) + 6)
+    const maxTickWidth = ticks.reduce((max, t) => (
+      Math.max(max, formatTick(t).length * axisTickFontSize * 0.62)
+    ), 0)
+    // Подпись оси ставим сразу за её числовыми тиками, чтобы она не
+    // наезжала на соседние (следующие) оси.
+    const labelOffset = Math.max(16, tickTextOffsetX + Math.ceil(maxTickWidth) + 5)
     const labelX = isRight ? xBase + labelOffset : xBase - labelOffset
     // Подпись оси Y — вертикально у верхней стрелки оси.
     const labelY = -arrowLen

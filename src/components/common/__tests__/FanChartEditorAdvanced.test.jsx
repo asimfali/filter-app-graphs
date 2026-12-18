@@ -50,6 +50,8 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(Number(pvLabel.getAttribute('y'))).toBeLessThanOrEqual(0)
     expect(pvLabel.getAttribute('text-anchor')).toBe('end')
     expect(qLabel.getAttribute('transform')).toBeNull()
+    expect(qLabel.getAttribute('text-anchor')).toBe('end')
+    expect(Number(qLabel.getAttribute('x'))).toBeGreaterThan(0)
     expect(document.querySelectorAll('path.visx-linepath')).toHaveLength(2)
   })
 
