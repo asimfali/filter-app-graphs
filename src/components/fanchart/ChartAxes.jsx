@@ -15,7 +15,7 @@ function TicksForAxis({ axis, scale, domain }) {
  * Первичные оси сохраняют привычное расположение подписей.
  */
 export default function ChartAxes({
-  axes, scales, domains, innerW, innerH, margin, primaryIds,
+  axes, scales, domains, innerW, innerH, primaryIds,
 }) {
   if (!axes?.items?.length) return null
   const style = axes.style ?? {}
@@ -101,7 +101,11 @@ export default function ChartAxes({
     const xBase = isRight ? innerW + 10 + extraOffset : -(extraOffset)
     const dir = isRight ? 1 : -1
     const stroke = axis.color || '#9ca3af'
-    const isPrimary = primaryIds?.y === axis.id
+    const tickLabelOffset = tickTextOffsetX + Math.ceil(axisTickFontSize * 1.6)
+    const labelOffset = Math.max(34, tickLabelOffset + Math.ceil(axisLabelFontSize * 0.7) + 6)
+    const labelX = isRight ? xBase + labelOffset : xBase - labelOffset
+    // Подпись оси Y — вертикально у верхней стрелки оси.
+    const labelY = -arrowLen
 
     elements.push(
       <g key={`y-${axis.id}`}>
@@ -129,30 +133,17 @@ export default function ChartAxes({
             </g>
           )
         })}
-        {isPrimary && !isRight ? (
-          <text
-            x={-margin.left + 4}
-            y={-8}
-            textAnchor="start"
-            fontSize={axisLabelFontSize}
-            fill={axis.color || '#6b7280'}
-            className="font-gost"
-          >
-            {axis.label}
-          </text>
-        ) : (
-          <text
-            x={xBase + (isRight ? 42 : -42)}
-            y={innerH / 2}
-            textAnchor="middle"
-            fontSize={axisLabelFontSize}
-            fill={axis.color || '#6b7280'}
-            transform={`rotate(${isRight ? 90 : -90} ${xBase + (isRight ? 42 : -42)} ${innerH / 2})`}
-            className="font-gost"
-          >
-            {axis.label}
-          </text>
-        )}
+        <text
+          x={labelX}
+          y={labelY}
+          textAnchor={isRight ? 'start' : 'end'}
+          fontSize={axisLabelFontSize}
+          fill={axis.color || '#6b7280'}
+          transform={`rotate(${isRight ? 90 : -90} ${labelX} ${labelY})`}
+          className="font-gost"
+        >
+          {axis.label}
+        </text>
       </g>,
     )
   }

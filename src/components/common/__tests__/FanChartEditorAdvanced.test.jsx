@@ -40,9 +40,16 @@ function setup(props = {}) {
 describe('FanChartEditor — многоосевой рендер и слои', () => {
   it('рисует дополнительные оси и их подписи', () => {
     const { getByText } = setup()
-    expect(getByText('Q')).toBeInTheDocument()
-    expect(getByText('Pv')).toBeInTheDocument()
+    const qLabel = getByText('Q')
+    const pvLabel = getByText('Pv')
+    expect(qLabel).toBeInTheDocument()
+    expect(pvLabel).toBeInTheDocument()
     expect(getByText('КПД')).toBeInTheDocument()
+    // Подпись оси Y вертикальная (повёрнута на -90°) и стоит у оси.
+    expect(pvLabel.getAttribute('transform')).toContain('rotate(-90')
+    expect(Number(pvLabel.getAttribute('y'))).toBeLessThanOrEqual(0)
+    expect(pvLabel.getAttribute('text-anchor')).toBe('end')
+    expect(qLabel.getAttribute('transform')).toBeNull()
     expect(document.querySelectorAll('path.visx-linepath')).toHaveLength(2)
   })
 
