@@ -25,6 +25,11 @@ import {
   loadImagePixels,
   removeGridLines,
 } from './imageTracing'
+import {
+  exportChartPdfCmyk,
+  exportChartSvg,
+  safeExportFileName,
+} from './exportChart'
 
 export default function FanChartEditorPanel({ editor }) {
   const [showDuplicate, setShowDuplicate] = useState(false)
@@ -36,7 +41,46 @@ export default function FanChartEditorPanel({ editor }) {
   const [labelPickError, setLabelPickError] = useState(null)
   const [, setOcrCacheVersion] = useState(0)
   const [traceBackgroundUrl, setTraceBackgroundUrl] = useState(null)
+  const [exporting, setExporting] = useState(null)
+  const [exportError, setExportError] = useState(null)
   const cachedOcrItems = editor.backgroundImage ? getCachedOcr(editor.backgroundImage) : []
+
+  const getChartSvg = () => editor.chartBoxRef?.current?.querySelector('svg') || null
+  const exportBaseName = () => safeExportFileName(
+    editor.selectedChart?.product_external_id || 'graph',
+  )
+  const handleExportSvg = async () => {
+    setExportError(null)
+    const svg = getChartSvg()
+    if (!svg) {
+      setExportError('График не найден')
+      return
+    }
+    setExporting('svg')
+    try {
+      await exportChartSvg(svg, `${exportBaseName()}.svg`)
+    } catch (e) {
+      setExportError(e?.message || 'Не удалось экспортировать SVG')
+    } finally {
+      setExporting(null)
+    }
+  }
+  const handleExportPdfCmyk = async () => {
+    setExportError(null)
+    const svg = getChartSvg()
+    if (!svg) {
+      setExportError('График не найден')
+      return
+    }
+    setExporting('pdf')
+    try {
+      await exportChartPdfCmyk(svg, exportBaseName(), selectionApi, { dpi: 300 })
+    } catch (e) {
+      setExportError(e?.message || 'Не удалось экспортировать PDF CMYK')
+    } finally {
+      setExporting(null)
+    }
+  }
 
   // В режиме трассировки показываем подложку без линий сетки: исходный файл
   // не меняется, очищенная копия живёт только на время трассировки.
@@ -476,6 +520,35 @@ export default function FanChartEditorPanel({ editor }) {
                     >
                       Сохранить как копию
                     </button>
+                  )}
+                  {editor.selectedChart && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleExportSvg}
+                        disabled={exporting !== null}
+                        className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
+                        text-gray-600 dark:text-gray-300 hover:border-blue-400 disabled:opacity-50"
+                        title="Скачать график в векторном SVG (шрифт и подложка встраиваются)"
+                      >
+                        {exporting === 'svg' ? 'SVG…' : 'SVG'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleExportPdfCmyk}
+                        disabled={exporting !== null}
+                        className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
+                        text-gray-600 dark:text-gray-300 hover:border-blue-400 disabled:opacity-50"
+                        title="Скачать PDF для печати в CMYK (300 dpi)"
+                      >
+                        {exporting === 'pdf' ? 'PDF…' : 'PDF CMYK'}
+                      </button>
+                    </>
+                  )}
+                  {exportError && (
+                    <span className="text-[11px] text-red-600" title={exportError}>
+                      {exportError}
+                    </span>
                   )}
                   {editor.mode === 'edit' && editor.activeCurveId && (
                     <div className="flex gap-1 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-lg">
