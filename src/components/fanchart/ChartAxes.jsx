@@ -102,14 +102,11 @@ export default function ChartAxes({
     const xBase = isRight ? innerW + 10 + extraOffset : -(extraOffset)
     const dir = isRight ? 1 : -1
     const stroke = axis.color || '#9ca3af'
-    const maxTickWidth = ticks.reduce((max, t) => (
-      Math.max(max, formatTick(t).length * axisTickFontSize * 0.62)
-    ), 0)
-    // Подпись оси ставим сразу за её числовыми тиками, чтобы она не
-    // наезжала на соседние (следующие) оси.
-    const labelOffset = Math.max(16, tickTextOffsetX + Math.ceil(maxTickWidth) + 5)
-    const labelX = isRight ? xBase + labelOffset : xBase - labelOffset
-    // Подпись оси Y — вертикально у верхней стрелки оси.
+    // Верхнюю числовую подпись (у стрелки) не показываем — на её месте
+    // вертикальная подпись оси, поэтому она всегда рядом с осью и не
+    // растягивает поле из-за длинных чисел соседних осей.
+    const topTick = ticks.length ? ticks[ticks.length - 1] : null
+    const labelX = xBase + dir * (tickTextOffsetX + Math.ceil(axisLabelFontSize * 0.5))
     const labelY = -arrowLen
 
     elements.push(
@@ -121,20 +118,23 @@ export default function ChartAxes({
         />
         {(axis.show_ticks !== false) && ticks.map(t => {
           const y = scale(t)
+          const isTopTick = topTick != null && t === topTick
           return (
             <g key={`yt-${axis.id}-${t}`}>
               <line x1={xBase} y1={y} x2={xBase + 4 * dir} y2={y} stroke={stroke} strokeWidth={axisWidth} />
-              <text
-                x={xBase + tickTextOffsetX * dir}
-                y={y}
-                dy={Math.round(axisTickFontSize * 0.3)}
-                textAnchor={isRight ? 'start' : 'end'}
-                fontSize={axisTickFontSize}
-                fill={axis.color || '#6b7280'}
-                className="font-gost"
-              >
-                {formatTick(t)}
-              </text>
+              {!isTopTick && (
+                <text
+                  x={xBase + tickTextOffsetX * dir}
+                  y={y}
+                  dy={Math.round(axisTickFontSize * 0.3)}
+                  textAnchor={isRight ? 'start' : 'end'}
+                  fontSize={axisTickFontSize}
+                  fill={axis.color || '#6b7280'}
+                  className="font-gost"
+                >
+                  {formatTick(t)}
+                </text>
+              )}
             </g>
           )
         })}
