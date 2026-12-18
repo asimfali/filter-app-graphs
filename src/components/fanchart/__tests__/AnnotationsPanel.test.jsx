@@ -15,13 +15,16 @@ describe('AnnotationsPanel — позиция выноски', () => {
         onUpdate={onUpdate}
       />,
     )
-    const inputs = screen.getAllByRole('spinbutton')
-    expect(inputs).toHaveLength(3)
     const xInput = document.querySelector('[data-annotation-x="true"]')
     const yInput = document.querySelector('[data-annotation-y="true"]')
     const fontInput = document.querySelector('[data-annotation-font-size="true"]')
+    expect(xInput).toBeTruthy()
+    expect(yInput).toBeTruthy()
+    expect(fontInput).toBeTruthy()
     fireEvent.change(xInput, { target: { value: '5.5' } })
     expect(onUpdate).toHaveBeenCalledWith('a1', { label: { x: 5.5, y: 20 } })
+    fireEvent.change(xInput, { target: { value: '0,1' } })
+    expect(onUpdate).toHaveBeenCalledWith('a1', { label: { x: 0.1, y: 20 } })
     fireEvent.change(yInput, { target: { value: '30' } })
     expect(onUpdate).toHaveBeenCalledWith('a1', { label: { x: 4, y: 30 } })
     fireEvent.change(fontInput, { target: { value: '16' } })

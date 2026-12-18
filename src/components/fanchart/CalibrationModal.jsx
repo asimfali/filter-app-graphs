@@ -17,6 +17,7 @@ import {
 } from '../../pages/fanchart/imageTracing'
 import { selectionApi } from '../../api/selection'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from '../../pages/fanchart/ocrCache'
+import { parseLocaleNumber } from '../../utils/localeNumber'
 
 function ValueChip({ color, label, value }) {
   const cls = color === 'green'
@@ -33,18 +34,19 @@ function NumericField({ label, value, onChange }) {
   const [text, setText] = useState(String(value ?? ''))
   useEffect(() => { setText(String(value ?? '')) }, [value])
   const commit = (raw) => {
-    const n = parseFloat(String(raw).replace(',', '.'))
+    const n = parseLocaleNumber(raw)
     if (Number.isFinite(n)) onChange(n)
   }
   return (
     <label className="flex flex-col gap-1 text-[11px] text-gray-500">
       {label}
       <input
-        type="number"
+        type="text"
+        inputMode="decimal"
         value={text}
         onChange={e => { setText(e.target.value); commit(e.target.value) }}
         onBlur={() => {
-          const n = parseFloat(String(text).replace(',', '.'))
+          const n = parseLocaleNumber(text)
           if (!Number.isFinite(n)) setText(String(value ?? ''))
         }}
         className="text-xs rounded border border-gray-200 dark:border-gray-700

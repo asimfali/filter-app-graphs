@@ -9,6 +9,7 @@ import {
 import { getPrimaryAxes, isXAxis, isYAxis } from '../../pages/fanchart/chartMath'
 import Field from './Field'
 import ExactNumberInput from '../common/ExactNumberInput'
+import { parseLocaleNumber } from '../../utils/localeNumber'
 
 function axisLabel(axis) {
   if (!axis) return ''
@@ -198,18 +199,18 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
   ))
 
   const parseForm = () => {
-    const xMin = parseFloat(form.xMin)
-    const xMax = parseFloat(form.xMax)
-    const yMin = parseFloat(form.yMin)
-    const yMax = parseFloat(form.yMax)
-    const axisWidth = parseFloat(form.axisWidth)
-    const gridMajorWidth = parseFloat(form.gridMajorWidth)
-    const gridMinorWidth = parseFloat(form.gridMinorWidth)
-    const arrowLength = parseFloat(form.arrowLength)
-    const arrowWidth = parseFloat(form.arrowWidth)
-    const axisLabelFont = parseFloat(form.axisLabelFont)
-    const axisTickFont = parseFloat(form.axisTickFont)
-    if ([xMin, xMax, yMin, yMax].some(isNaN) || xMin >= xMax || yMin >= yMax) return null
+    const xMin = parseLocaleNumber(form.xMin)
+    const xMax = parseLocaleNumber(form.xMax)
+    const yMin = parseLocaleNumber(form.yMin)
+    const yMax = parseLocaleNumber(form.yMax)
+    const axisWidth = parseLocaleNumber(form.axisWidth)
+    const gridMajorWidth = parseLocaleNumber(form.gridMajorWidth)
+    const gridMinorWidth = parseLocaleNumber(form.gridMinorWidth)
+    const arrowLength = parseLocaleNumber(form.arrowLength)
+    const arrowWidth = parseLocaleNumber(form.arrowWidth)
+    const axisLabelFont = parseLocaleNumber(form.axisLabelFont)
+    const axisTickFont = parseLocaleNumber(form.axisTickFont)
+    if ([xMin, xMax, yMin, yMax].some(v => !Number.isFinite(v)) || xMin >= xMax || yMin >= yMax) return null
     if ([axisWidth, gridMajorWidth, gridMinorWidth, arrowLength, arrowWidth, axisLabelFont, axisTickFont]
       .some(v => !Number.isFinite(v) || v <= 0)) return null
     if (form.xScaleType === 'log' && (xMin <= 0 || xMax <= 0)) return null
@@ -220,11 +221,11 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
       arrowLength, arrowWidth, axisLabelFont, axisTickFont,
       xScaleType: form.xScaleType,
       yScaleType: form.yScaleType,
-      scaleRatio: form.scaleRatio !== '' ? parseFloat(form.scaleRatio) : null,
-      xSF: parseFloat(form.xScaleFactor),
-      ySF: parseFloat(form.yScaleFactor),
-      dFX: parseFloat(form.displayFactorX),
-      dFY: parseFloat(form.displayFactorY),
+      scaleRatio: form.scaleRatio !== '' ? parseLocaleNumber(form.scaleRatio) : null,
+      xSF: parseLocaleNumber(form.xScaleFactor),
+      ySF: parseLocaleNumber(form.yScaleFactor),
+      dFX: parseLocaleNumber(form.displayFactorX),
+      dFY: parseLocaleNumber(form.displayFactorY),
     }
   }
 
@@ -550,17 +551,19 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
                 </div>
                 <div className="space-y-1">
                   <label className="text-[10px] text-gray-400">Мин</label>
-                  <input
-                    value={Number.isFinite(axis.min) ? String(axis.min) : ''}
-                    onChange={e => updateAxis(axis.id, { min: parseFloat(e.target.value) })}
+                  <ExactNumberInput
+                    value={Number.isFinite(axis.min) ? axis.min : ''}
+                    step="any"
+                    onCommit={v => updateAxis(axis.id, { min: v })}
                     className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
                   />
                 </div>
                 <div className="space-y-1">
                   <label className="text-[10px] text-gray-400">Макс</label>
-                  <input
-                    value={Number.isFinite(axis.max) ? String(axis.max) : ''}
-                    onChange={e => updateAxis(axis.id, { max: parseFloat(e.target.value) })}
+                  <ExactNumberInput
+                    value={Number.isFinite(axis.max) ? axis.max : ''}
+                    step="any"
+                    onCommit={v => updateAxis(axis.id, { max: v })}
                     className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
                   />
                 </div>

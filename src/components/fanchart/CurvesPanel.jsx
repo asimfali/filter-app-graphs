@@ -6,6 +6,7 @@ import {
   getCurveLabelPlaceholder,
   getLayerPrefix,
 } from '../../pages/fanchart/chartConfig'
+import ExactNumberInput from '../common/ExactNumberInput'
 
 export default function CurvesPanel({
   curves = [],
@@ -221,15 +222,13 @@ export default function CurvesPanel({
             <div className="text-[10px] text-amber-600 dark:text-amber-400">{labelPickError}</div>
           )}
           <div className="flex items-center gap-2">
-            <input
-              type="number"
+            <ExactNumberInput
               value={activeCurve.param_value ?? ''}
-              onChange={e => onCurveUpdate?.(activeCurve.id, {
-                param_value: e.target.value === '' ? null : parseFloat(e.target.value),
-              })}
+              allowEmpty
               disabled={layerLocked}
+              onCommit={v => onCurveUpdate?.(activeCurve.id, { param_value: v })}
               placeholder="Значение"
-              className="text-[11px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1 w-24 text-gray-700 dark:text-gray-300"
+              className="text-[11px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-2 py-1 w-24 text-gray-700 dark:text-gray-300 disabled:opacity-50"
             />
             <input
               type="text"

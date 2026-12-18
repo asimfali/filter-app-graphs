@@ -2,6 +2,8 @@
 import { useState } from 'react'
 import { selectionApi } from '../../api/selection'
 import Field from './Field'
+import ExactNumberInput from '../common/ExactNumberInput'
+import { parseLocaleNumber } from '../../utils/localeNumber'
 
 export default function NetworkCurvePanel({ xDomain, onNetworkCurve, onOperatingPoint,
   productFilter, onSelection, onCalc, scaleType = 'log', chartId = null,
@@ -12,8 +14,8 @@ export default function NetworkCurvePanel({ xDomain, onNetworkCurve, onOperating
   const [nBelow, setNBelow] = useState(1)
 
   const handleCalc = async () => {
-    const qRaw = parseFloat(qRef.replace(',', '.'))
-    const pv = parseFloat(pvRef.replace(',', '.'))
+    const qRaw = parseLocaleNumber(qRef)
+    const pv = parseLocaleNumber(pvRef)
     if (!qRaw || !pv) return
 
     const q = qRaw
@@ -87,24 +89,22 @@ export default function NetworkCurvePanel({ xDomain, onNetworkCurve, onOperating
         <span className="text-xs text-gray-400 pb-2">Подобрать:</span>
         <label className="flex flex-col gap-1 text-[11px] text-gray-500">
           выше
-          <input
-            type="number"
-            min={0} max={10}
+          <ExactNumberInput
             value={nAbove}
-            onChange={e => setNAbove(parseInt(e.target.value) || 0)}
-            className="with-arrows w-14 text-sm rounded-lg border border-gray-200 dark:border-gray-700
+            min={0} max={10} step={1}
+            onCommit={v => setNAbove(Math.round(v))}
+            className="w-14 text-sm rounded-lg border border-gray-200 dark:border-gray-700
                  bg-white dark:bg-neutral-800 text-gray-900 dark:text-white
                  px-2 py-2 focus:outline-none focus:border-blue-500"
           />
         </label>
         <label className="flex flex-col gap-1 text-[11px] text-gray-500">
           ниже
-          <input
-            type="number"
-            min={0} max={10}
+          <ExactNumberInput
             value={nBelow}
-            onChange={e => setNBelow(parseInt(e.target.value) || 0)}
-            className="with-arrows w-14 text-sm rounded-lg border border-gray-200 dark:border-gray-700
+            min={0} max={10} step={1}
+            onCommit={v => setNBelow(Math.round(v))}
+            className="w-14 text-sm rounded-lg border border-gray-200 dark:border-gray-700
                  bg-white dark:bg-neutral-800 text-gray-900 dark:text-white
                  px-2 py-2 focus:outline-none focus:border-blue-500"
           />

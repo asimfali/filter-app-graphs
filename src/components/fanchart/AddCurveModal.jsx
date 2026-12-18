@@ -4,6 +4,7 @@ import { CURVE_TYPE_LABELS } from '../common/FanChartEditor'
 import Modal from '../common/Modal'
 import Field from './Field'
 import { ensureCurveLabel, getCurveLabelPlaceholder, getLayerPrefix } from '../../pages/fanchart/chartConfig'
+import { parseLocaleNumber } from '../../utils/localeNumber'
 
 export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRESSURE' }) {
   const initialType = CURVE_TYPE_LABELS[defaultCurveType] ? defaultCurveType : 'PRESSURE'
@@ -48,7 +49,7 @@ export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRES
       id: `curve_${Date.now()}`,
       curve_type: form.curve_type,
       label: ensureCurveLabel(form.label, form.curve_type),
-      param_value: form.param_value ? parseFloat(form.param_value) : null,
+      param_value: form.param_value ? parseLocaleNumber(form.param_value) : null,
       param_unit: form.param_unit,
       interpolation: form.interpolation,
       color: form.color || null,
