@@ -37,6 +37,9 @@ export default function LayersPanel({
       <div className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide">
         Слои
       </div>
+      <div className="text-[10px] text-gray-400 dark:text-gray-500 -mt-1">
+        Настройки запоминаются для всех графиков
+      </div>
       <div className="space-y-1">
         {order.map((type, idx) => {
           const cfg = layers[type] ?? {}

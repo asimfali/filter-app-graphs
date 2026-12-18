@@ -1,7 +1,6 @@
 import { useRef, useEffect, useState } from 'react'
 import { selectionApi } from '../../api/selection'
 import {
-  defaultLayerSettings,
   defaultPrimaryAxes,
   createDefaultCalibration,
   ensureCurveLabel,
@@ -14,6 +13,7 @@ import {
   normalizeLayerSettings,
 } from './chartConfig'
 import { clampToDomain, getCalibrationAxisValues, getLayerAxes, getPrimaryAxes } from './chartMath'
+import { getGlobalLayerSettings, loadStoredLayerSettings, saveStoredLayerSettings } from './layerSettingsStorage'
 
 function cloneJson(value) {
   return JSON.parse(JSON.stringify(value))
@@ -106,7 +106,7 @@ export default function useFanChartData() {
 
   // Расширенная конфигурация графика
   const [axes, setAxesState] = useState(() => defaultPrimaryAxes())
-  const [layerSettings, setLayerSettingsState] = useState(() => defaultLayerSettings())
+  const [layerSettings, setLayerSettingsState] = useState(() => getGlobalLayerSettings())
   const [annotations, setAnnotationsState] = useState([])
   const [activeLayer, setActiveLayer] = useState('PRESSURE')
   const [selectedPoint, setSelectedPoint] = useState(null)
@@ -306,7 +306,7 @@ export default function useFanChartData() {
 
   const resetChartExtras = () => {
     setAxesState(defaultPrimaryAxes())
-    setLayerSettingsState(defaultLayerSettings())
+    setLayerSettingsState(getGlobalLayerSettings())
     setAnnotationsState([])
     setSelectedPoint(null)
     setActiveLayer('PRESSURE')
@@ -345,7 +345,9 @@ export default function useFanChartData() {
       }
     }
     setAxesState(nextAxes)
-    setLayerSettingsState(normalizeLayerSettings(data.layer_settings))
+    // Если пользователь уже настраивал слои, его глобальные настройки важнее
+    // сохранённых в конкретном графике; иначе используем настройки графика.
+    setLayerSettingsState(loadStoredLayerSettings() ?? normalizeLayerSettings(data.layer_settings))
     setAnnotationsState(normalizeAnnotations(data.annotations))
     setBackgroundImage(normalizeBackgroundUrl(data.background_image))
     setBackgroundCalibration(calibration)
@@ -530,9 +532,11 @@ export default function useFanChartData() {
 
   const setLayerSettings = (next) => {
     recordHistory()
-    setLayerSettingsState(prev => normalizeLayerSettings(
-      typeof next === 'function' ? next(prev) : next,
-    ))
+    const updated = normalizeLayerSettings(
+      typeof next === 'function' ? next(layerSettings) : next,
+    )
+    setLayerSettingsState(updated)
+    saveStoredLayerSettings(updated)
   }
 
   const setAnnotations = (next) => {
