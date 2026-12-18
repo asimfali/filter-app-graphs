@@ -240,6 +240,16 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(container.querySelector('.fan-chart-annotation')).toBeNull()
   })
 
+  it('после применения трассировки показывает результат в режиме трассировки', () => {
+    const { container } = setup({
+      traceMode: true,
+      traceShowCurves: true,
+      traceAnchors: [],
+    })
+    expect(container.querySelectorAll('path.visx-linepath').length).toBeGreaterThan(0)
+    expect(container.querySelector('[data-chart-labels]')).toBeNull()
+  })
+
   it('click в режиме трассировки отдаёт координаты по первичным осям', () => {
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
       left: 0, top: 0, right: 700, bottom: 500, width: 700, height: 500, x: 0, y: 0, toJSON() {},

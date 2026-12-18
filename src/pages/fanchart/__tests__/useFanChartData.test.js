@@ -333,6 +333,19 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.activeLayer).toBe('EFFICIENCY')
   })
 
+  it('после применения трассировки показывает результат, при выходе из режима сбрасывает', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.setMode('edit'); result.current.setTraceMode(true) })
+    expect(result.current.traceResultVisible).toBe(false)
+    act(() => {
+      result.current.handleApplyTracePoints([{ x: 1, y: 2 }, { x: 2, y: 3 }], { replace: true })
+    })
+    expect(result.current.traceResultVisible).toBe(true)
+    act(() => { result.current.setTraceMode(false) })
+    expect(result.current.traceResultVisible).toBe(false)
+  })
+
   it('трассировка применяется с сортировкой по X и сплайном', async () => {
     const { result } = renderHook(() => useFanChartData())
     await act(async () => { await result.current.handleSelectChart(chart1) })

@@ -124,6 +124,7 @@ export default function useFanChartData() {
   const [traceMode, setTraceMode] = useState(false)
   const [traceAnchors, setTraceAnchors] = useState([])
   const [tracePreview, setTracePreview] = useState(null)
+  const [traceResultVisible, setTraceResultVisible] = useState(false)
 
   const [duplicating, setDuplicating] = useState(false)
   const [history, setHistory] = useState({ past: [], future: [] })
@@ -318,6 +319,7 @@ export default function useFanChartData() {
     setTraceMode(false)
     setTraceAnchors([])
     setTracePreview(null)
+    setTraceResultVisible(false)
     setNetworkCurve(null)
     setOperatingPoint(null)
     setPendingNetwork(null)
@@ -356,6 +358,7 @@ export default function useFanChartData() {
     setTraceMode(false)
     setTraceAnchors([])
     setTracePreview(null)
+    setTraceResultVisible(false)
     setNetworkCurve(null)
     setOperatingPoint(null)
     setPendingNetwork(null)
@@ -655,6 +658,10 @@ export default function useFanChartData() {
     }
   }
 
+  useEffect(() => {
+    if (!traceMode) setTraceResultVisible(false)
+  }, [traceMode])
+
   const handleApplyTracePoints = (points, { replace = false, curveType = null } = {}) => {
     if (!points?.length) return null
     const activeCurve = activeCurveId != null
@@ -685,6 +692,7 @@ export default function useFanChartData() {
       setActiveCurveId(id)
       if (targetType !== activeLayer) setActiveLayer(targetType)
       setSelectedPoint(null)
+      setTraceResultVisible(true)
       return id
     }
     setChartData(prev => (prev || []).map(c => (
@@ -698,6 +706,7 @@ export default function useFanChartData() {
         : c
     )))
     setSelectedPoint(null)
+    setTraceResultVisible(true)
     return activeCurveId
   }
 
@@ -1275,6 +1284,7 @@ export default function useFanChartData() {
     traceMode, setTraceMode,
     traceAnchors, setTraceAnchors,
     tracePreview, setTracePreview,
+    traceResultVisible,
 
     duplicating, handleDuplicateChart,
     recordHistory,

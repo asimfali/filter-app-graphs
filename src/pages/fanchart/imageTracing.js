@@ -461,6 +461,30 @@ function traceSegment(imageData, start, end, options = {}) {
   return path
 }
 
+// Сглаживает пиксельную «лесенку» пути A*: взвешенное скользящее среднее
+// по соседним точкам, концы остаются точно в якорях.
+export function smoothPath(points, radius = 4) {
+  if (!Array.isArray(points) || points.length < 3 || radius < 1) return points || []
+  const n = points.length
+  const out = new Array(n)
+  out[0] = { ...points[0] }
+  out[n - 1] = { ...points[n - 1] }
+  for (let i = 1; i < n - 1; i++) {
+    const r = Math.min(radius, i, n - 1 - i)
+    let sx = 0
+    let sy = 0
+    let wsum = 0
+    for (let k = -r; k <= r; k++) {
+      const w = r + 1 - Math.abs(k)
+      sx += points[i + k].x * w
+      sy += points[i + k].y * w
+      wsum += w
+    }
+    out[i] = { x: sx / wsum, y: sy / wsum }
+  }
+  return out
+}
+
 export function simplifyPolyline(points, tolerance = 1.5) {
   if (!points || points.length <= 2) return points ? [...points] : []
   const sqTol = tolerance * tolerance
@@ -569,14 +593,131 @@ export function findNearestHorizontalLine(imageData, targetPy, originalWidth, or
   return findLineCenter(imageData, 'horizontal', targetPy, originalWidth, originalHeight, options)
 }
 
+function pixelsToClusters(indices) {
+  if (!indices.length) return []
+  const clusters = []
+  let start = indices[0]
+  let prev = indices[0]
+  for (let i = 1; i < indices.length; i++) {
+    if (indices[i] > prev + 1) {
+      clusters.push([start, prev])
+      start = indices[i]
+    }
+    prev = indices[i]
+  }
+  clusters.push([start, prev])
+  return clusters
+}
+
+/**
+ * Убирает длинные горизонтальные/вертикальные линии сетки с копии растра
+ * для трассировки. Пиксели линии заменяются пикселями фона чуть выше/ниже
+ * (или левее/правее) — тёмные пиксели кривой на пересечении сохраняются.
+ */
+export function removeGridLines(imageData, calibration = null) {
+  if (!imageData?.data) return imageData
+  const { width, height } = imageData
+  const src = imageData.data
+  const out = new Uint8ClampedArray(src)
+  const origW = imageData.originalWidth || width
+  const origH = imageData.originalHeight || height
+  const scaleX = width / Math.max(1, origW)
+  const scaleY = height / Math.max(1, origH)
+  const plot = calibration?.plot_px
+  let left = 0
+  let right = width - 1
+  let top = 0
+  let bottom = height - 1
+  if (plot && [plot.left, plot.right, plot.top, plot.bottom].every(Number.isFinite)) {
+    left = Math.max(0, Math.min(width - 1, Math.floor(plot.left * scaleX)))
+    right = Math.max(0, Math.min(width - 1, Math.ceil(plot.right * scaleX)))
+    top = Math.max(0, Math.min(height - 1, Math.floor(plot.top * scaleY)))
+    bottom = Math.max(0, Math.min(height - 1, Math.ceil(plot.bottom * scaleY)))
+  }
+  const plotW = right - left + 1
+  const plotH = bottom - top + 1
+  if (plotW < 4 || plotH < 4) return imageData
+
+  const lum = (buf, x, y) => {
+    const idx = (y * width + x) * 4
+    return 0.299 * buf[idx] + 0.587 * buf[idx + 1] + 0.114 * buf[idx + 2]
+  }
+  const isDark = (x, y) => lum(src, x, y) < 225
+  const minRowHits = Math.max(6, Math.round(plotW * 0.5))
+  const minColHits = Math.max(6, Math.round(plotH * 0.5))
+  const gridRows = []
+  for (let y = top; y <= bottom; y++) {
+    let hits = 0
+    for (let x = left; x <= right; x++) if (isDark(x, y)) hits++
+    if (hits >= minRowHits) gridRows.push(y)
+  }
+  const gridCols = []
+  for (let x = left; x <= right; x++) {
+    let hits = 0
+    for (let y = top; y <= bottom; y++) if (isDark(x, y)) hits++
+    if (hits >= minColHits) gridCols.push(x)
+  }
+
+  const copyPixel = (buf, sx, sy, dx, dy) => {
+    const si = (sy * width + sx) * 4
+    const di = (dy * width + dx) * 4
+    buf[di] = buf[si]
+    buf[di + 1] = buf[si + 1]
+    buf[di + 2] = buf[si + 2]
+    buf[di + 3] = buf[si + 3]
+  }
+
+  for (const [y0, y1] of pixelsToClusters(gridRows)) {
+    const upY = y0 > top ? y0 - 1 : null
+    const downY = y1 < bottom ? y1 + 1 : null
+    if (upY == null && downY == null) continue
+    for (let x = left; x <= right; x++) {
+      const upLum = upY != null ? lum(out, x, upY) : Infinity
+      const downLum = downY != null ? lum(out, x, downY) : Infinity
+      const sourceY = upLum <= downLum ? upY : downY
+      if (sourceY == null) continue
+      for (let y = y0; y <= y1; y++) copyPixel(out, x, sourceY, x, y)
+    }
+  }
+  for (const [x0, x1] of pixelsToClusters(gridCols)) {
+    const leftX = x0 > left ? x0 - 1 : null
+    const rightX = x1 < right ? x1 + 1 : null
+    if (leftX == null && rightX == null) continue
+    for (let y = top; y <= bottom; y++) {
+      const leftLum = leftX != null ? lum(out, leftX, y) : Infinity
+      const rightLum = rightX != null ? lum(out, rightX, y) : Infinity
+      const sourceX = leftLum <= rightLum ? leftX : rightX
+      if (sourceX == null) continue
+      for (let x = x0; x <= x1; x++) copyPixel(out, sourceX, y, x, y)
+    }
+  }
+  return { ...imageData, data: out }
+}
+
+export async function imageDataToObjectUrl(imageData) {
+  if (!imageData?.data || typeof document === 'undefined') return null
+  const canvas = document.createElement('canvas')
+  canvas.width = imageData.width
+  canvas.height = imageData.height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  const frame = ctx.createImageData(imageData.width, imageData.height)
+  frame.data.set(imageData.data)
+  ctx.putImageData(frame, 0, 0)
+  if (typeof canvas.toBlob !== 'function') return null
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+  return blob ? URL.createObjectURL(blob) : null
+}
+
 export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, options = {}) {
   if (!imageData || !calibration || !anchorsOriginalPx || anchorsOriginalPx.length < 2) {
     return []
   }
-  const origW = imageData.originalWidth || imageData.width
-  const origH = imageData.originalHeight || imageData.height
-  const scaleX = imageData.width / origW
-  const scaleY = imageData.height / origH
+  const cleanImage = removeGridLines(imageData, calibration)
+  const origW = cleanImage.originalWidth || cleanImage.width
+  const origH = cleanImage.originalHeight || cleanImage.height
+  const scaleX = cleanImage.width / origW
+  const scaleY = cleanImage.height / origH
   const anchors = anchorsOriginalPx.map(a => ({ x: a.x * scaleX, y: a.y * scaleY }))
 
   const {
@@ -587,13 +728,13 @@ export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, opti
     ...segOptions
   } = options
   const profile = estimateTargetProfile(
-    imageData, anchors, segOptions.sensitivity ?? 0.75,
+    cleanImage, anchors, segOptions.sensitivity ?? 0.75,
   )
   const scaleAvg = Math.max(0.0001, (scaleX + scaleY) / 2)
   const maxGapPx = Math.max(0, Number(maxGap) || 0) * scaleAvg
   const fullPath = []
   for (let i = 0; i < anchors.length - 1; i++) {
-    const seg = traceSegment(imageData, anchors[i], anchors[i + 1], {
+    const seg = traceSegment(cleanImage, anchors[i], anchors[i + 1], {
       ...segOptions,
       profile,
       maxGap: maxGapPx,
@@ -602,7 +743,8 @@ export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, opti
     fullPath.push(...seg)
   }
   if (fullPath.length < 2) return []
-  let simplified = simplifyPolyline(fullPath, tolerance)
+  const smoothedPath = smoothPath(fullPath, 6)
+  let simplified = simplifyPolyline(smoothedPath, tolerance)
   if (Number.isFinite(maxPoints) && maxPoints >= 2) {
     // Для гладких кривых достаточно несколько опорных точек: мягко увеличиваем
     // допуск RDP, пока не уложимся в заданный лимит.
@@ -611,7 +753,7 @@ export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, opti
     let guard = 0
     while (simplified.length > maxPoints && tol < maxTol && guard++ < 20) {
       tol *= 1.5
-      simplified = simplifyPolyline(fullPath, tol)
+      simplified = simplifyPolyline(smoothedPath, tol)
     }
   }
   const invX = 1 / scaleX

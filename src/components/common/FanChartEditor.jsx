@@ -113,6 +113,7 @@ export default function FanChartEditor({
   backgroundVisible = true,
   backgroundOpacity = 0.65,
   traceMode = false,
+  traceShowCurves = false,
   traceAnchors = [],
   tracePreview = null,
   onTraceClick = null,
@@ -820,7 +821,7 @@ export default function FanChartEditor({
             </g>
           )}
 
-          {!traceMode && visibleCurves.map((curve, ci) => {
+          {(!traceMode || traceShowCurves) && visibleCurves.map((curve, ci) => {
             const color = curveColor(curve)
             const layerCfg = resolvedLayerSettings.layers?.[curve.curve_type] ?? {}
             const isActive = activeCurveId != null && String(curve.id) === String(activeCurveId)
