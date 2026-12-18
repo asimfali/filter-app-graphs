@@ -579,7 +579,13 @@ export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, opti
   const scaleY = imageData.height / origH
   const anchors = anchorsOriginalPx.map(a => ({ x: a.x * scaleX, y: a.y * scaleY }))
 
-  const { tolerance = 2, pixelToData: mapPixel, maxGap = 80, ...segOptions } = options
+  const {
+    tolerance = 2,
+    maxPoints = null,
+    pixelToData: mapPixel,
+    maxGap = 80,
+    ...segOptions
+  } = options
   const profile = estimateTargetProfile(
     imageData, anchors, segOptions.sensitivity ?? 0.75,
   )
@@ -596,7 +602,18 @@ export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, opti
     fullPath.push(...seg)
   }
   if (fullPath.length < 2) return []
-  const simplified = simplifyPolyline(fullPath, tolerance)
+  let simplified = simplifyPolyline(fullPath, tolerance)
+  if (Number.isFinite(maxPoints) && maxPoints >= 2) {
+    // Для гладких кривых достаточно несколько опорных точек: мягко увеличиваем
+    // допуск RDP, пока не уложимся в заданный лимит.
+    let tol = Math.max(0.2, tolerance)
+    const maxTol = Math.max(imageData.width, imageData.height) * 0.15
+    let guard = 0
+    while (simplified.length > maxPoints && tol < maxTol && guard++ < 20) {
+      tol *= 1.5
+      simplified = simplifyPolyline(fullPath, tol)
+    }
+  }
   const invX = 1 / scaleX
   const invY = 1 / scaleY
   const result = []
@@ -610,6 +627,10 @@ export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, opti
       result.push({ x: +dataPoint.x.toFixed(4), y: +dataPoint.y.toFixed(2) })
     }
   }
+  // Кривая на графике строится как функция y(x) (точки сортируются по X),
+  // поэтому и результат трассировки возвращаем в том же порядке — иначе
+  // предпросмотр и сохранённая линия выглядят по-разному.
+  result.sort((a, b) => a.x - b.x)
   return result
 }
 

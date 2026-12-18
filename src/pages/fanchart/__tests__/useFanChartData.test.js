@@ -333,6 +333,20 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.activeLayer).toBe('EFFICIENCY')
   })
 
+  it('трассировка применяется с сортировкой по X и сплайном', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.handleSelectCurve(10) })
+    act(() => {
+      result.current.handleApplyTracePoints(
+        [{ x: 2, y: 3 }, { x: 1, y: 2 }, { x: 1.5, y: 2.5 }],
+        { replace: true },
+      )
+    })
+    expect(result.current.chartData[0].interpolation).toBe('spline')
+    expect(result.current.chartData[0].points.map(p => p.x)).toEqual([1, 1.5, 2])
+  })
+
   it('трассировка без выбранной кривой создаёт кривую в переданном слое, даже если активен другой', async () => {
     const { result } = renderHook(() => useFanChartData())
     await act(async () => { await result.current.handleSelectChart(chart2) })

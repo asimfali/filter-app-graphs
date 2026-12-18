@@ -987,8 +987,11 @@ export default function FanChartEditor({
             />
           ))}
           {tracePreview?.length >= 2 && traceScales.xScale && traceScales.yScale && (
-            <polyline
-              points={tracePreview.map(p => `${traceScales.xScale(p.x)},${traceScales.yScale(p.y)}`).join(' ')}
+            <LinePath
+              data={tracePreview}
+              x={d => traceScales.xScale(d.x)}
+              y={d => traceScales.yScale(d.y)}
+              curve={curveMonotoneX}
               fill="none"
               stroke="#f59e0b"
               strokeWidth={2}
