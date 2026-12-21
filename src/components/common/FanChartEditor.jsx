@@ -873,7 +873,9 @@ export default function FanChartEditor({
       }
       placements.push(placement)
     }
-    onLayoutApply(placements)
+    onLayoutApply(placements, {
+      recordHistory: layoutRequest.recordHistory !== false,
+    })
     // Запускаем только по новому запросу из панели, не на каждое изменение данных.
   }, [layoutRequest, onLayoutApply, curves, annotations, resolvedAxes, resolvedLayerSettings,
     activeLayer, margin, innerW, innerH, width, height, getBaseCurveScales, measureText])

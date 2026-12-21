@@ -61,6 +61,7 @@ describe('AnnotationsPanel — позиция выноски', () => {
     const onAutoLayout = vi.fn()
     const onLayoutAll = vi.fn()
     const onSetManual = vi.fn()
+    const onResetManual = vi.fn()
     const onLayoutScopeChange = vi.fn()
     render(
       <AnnotationsPanel
@@ -83,6 +84,8 @@ describe('AnnotationsPanel — позиция выноски', () => {
         onLayoutScopeChange={onLayoutScopeChange}
         onLayoutAll={onLayoutAll}
         onSetManual={onSetManual}
+        onResetManual={onResetManual}
+        hasManual
       />,
     )
     fireEvent.click(document.querySelector('[data-auto-layout="true"]'))
@@ -95,6 +98,26 @@ describe('AnnotationsPanel — позиция выноски', () => {
     expect(document.querySelector('[data-annotation-manual-state="auto"]')).toBeTruthy()
     fireEvent.click(document.querySelector('[data-annotation-manual-reset="true"]'))
     expect(onSetManual).toHaveBeenCalledWith('a2', false)
+    fireEvent.click(document.querySelector('[data-reset-manual="true"]'))
+    expect(onResetManual).toHaveBeenCalledTimes(1)
+  })
+
+  it('кнопка сброса ручных правок недоступна, когда ручных правок нет', () => {
+    render(
+      <AnnotationsPanel
+        annotations={[{
+          id: 'a1', text: 'Авто', curve_id: 10,
+          anchor: { x: 1, y: 2 }, label: { x: 3, y: 4 },
+          show_leader: true, manual: false,
+        }]}
+        curves={[{ id: 10, label: 'n=2750' }]}
+        onUpdate={vi.fn()}
+        onAutoLayout={vi.fn()}
+        onResetManual={vi.fn()}
+        hasManual={false}
+      />,
+    )
+    expect(document.querySelector('[data-reset-manual="true"]')).toBeDisabled()
   })
 
   it('блокирует кнопку раскладки, когда раскладывать нечего', () => {

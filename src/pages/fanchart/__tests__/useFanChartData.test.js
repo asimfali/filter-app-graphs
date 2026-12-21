@@ -270,6 +270,26 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.annotations.find(a => a.id === created.id).manual).toBe(false)
   })
 
+  it('сбрасывает ручные правки и откатывает сброс через undo', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => {
+      result.current.updateCurveLabelPosition(10, { x: 1.25, y: 180 })
+    })
+    expect(result.current.annotations.every(a => a.manual !== false)).toBe(true)
+    let resetResult
+    act(() => { resetResult = result.current.resetManualAnnotations() })
+    expect(resetResult).toBe(true)
+    expect(result.current.annotations.every(a => a.manual === false)).toBe(true)
+    act(() => { result.current.undo() })
+    expect(result.current.annotations.find(a => a.id === 'a1').manual).toBe(true)
+    expect(result.current.annotations.find(a => a.kind === 'curve_label').manual).toBe(true)
+    act(() => { result.current.resetManualAnnotations() })
+    let secondReset
+    act(() => { secondReset = result.current.resetManualAnnotations() })
+    expect(secondReset).toBe(false)
+  })
+
   it('применяет автораскладку одной записью истории и откатывает её через undo', async () => {
     const { result } = renderHook(() => useFanChartData())
     await act(async () => { await result.current.handleSelectChart(chart1) })

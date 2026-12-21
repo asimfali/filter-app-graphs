@@ -658,9 +658,9 @@ export default function useFanChartData() {
   }
 
   // Применяет результаты автораскладки ко всем подписям одной записью истории.
-  const applyLabelLayout = (placements) => {
+  const applyLabelLayout = (placements, opts = {}) => {
     if (!Array.isArray(placements) || !placements.length) return
-    recordHistory()
+    if (opts.recordHistory !== false) recordHistory()
     setAnnotationsState(prev => {
       let next = [...prev]
       for (const p of placements) {
@@ -711,6 +711,17 @@ export default function useFanChartData() {
       }
       return next
     })
+  }
+
+  // Сброс ручных правок: все подписи и якоря снова участвуют в автораскладке.
+  const resetManualAnnotations = () => {
+    const hasManual = (annotations || []).some(a => a && a.manual !== false)
+    if (!hasManual) return false
+    recordHistory()
+    setAnnotationsState(prev => prev.map(a => (
+      a && a.manual !== false ? { ...a, manual: false } : a
+    )))
+    return true
   }
 
   const addAnnotation = (preset = {}) => {
@@ -1405,7 +1416,7 @@ export default function useFanChartData() {
     selectedPoint, setSelectedPoint,
     handleAxesChange,
     updateAnnotation, deleteAnnotation, addAnnotation, updateCurveLabelPosition,
-    setAnnotationManual, applyLabelLayout,
+    setAnnotationManual, applyLabelLayout, resetManualAnnotations,
     handleUpdatePoint, handleDeletePoint, handleSelectPoint,
     handleCurveUpdate, handleCurveTranslated, handleDeleteCurve, handleSelectCurve, handleSelectLayer,
     handleInsertPoint: handleAddPoint,
