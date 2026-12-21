@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState } from 'react'
+import { useMemo, useRef, useEffect, useState } from 'react'
 import { selectionApi } from '../../api/selection'
 import {
   defaultPrimaryAxes,
@@ -72,6 +72,42 @@ function pickInteriorCurveAnchor(curve, axes) {
   return {
     x: (points[0].x + points[1].x) / 2,
     y: (points[0].y + points[1].y) / 2,
+  }
+}
+
+function buildEditableSnapshot({
+  chartData,
+  axes,
+  layerSettings,
+  annotations,
+  backgroundCalibration,
+  selectedChart,
+}) {
+  return {
+    chartData: chartData ?? [],
+    axes: axes ?? null,
+    layerSettings: layerSettings ?? null,
+    annotations: annotations ?? [],
+    backgroundCalibration: backgroundCalibration ?? null,
+    meta: {
+      product_external_id: selectedChart?.product_external_id ?? '',
+      d_ratio: selectedChart?.d_ratio ?? null,
+      temperature: selectedChart?.temperature ?? null,
+      rpm: selectedChart?.rpm ?? null,
+      source_page: selectedChart?.source_page ?? null,
+      x_scale_factor: selectedChart?.x_scale_factor ?? 1,
+      y_scale_factor: selectedChart?.y_scale_factor ?? 1,
+      display_factor_x: selectedChart?.display_factor_x ?? 1,
+      display_factor_y: selectedChart?.display_factor_y ?? 1,
+    },
+  }
+}
+
+function snapshotSignature(snapshot) {
+  try {
+    return JSON.stringify(snapshot)
+  } catch {
+    return ''
   }
 }
 
@@ -168,6 +204,14 @@ export default function useFanChartData() {
 
   const [duplicating, setDuplicating] = useState(false)
   const [history, setHistory] = useState({ past: [], future: [] })
+  const [isDirty, setIsDirty] = useState(false)
+  const [baselineResetTick, setBaselineResetTick] = useState(0)
+  const [pendingDirtyAction, setPendingDirtyAction] = useState(null)
+  const baselineSignatureRef = useRef(null)
+  const activeChartIdRef = useRef(null)
+  const lastBaselineTickRef = useRef(0)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = isDirty
 
   useEffect(() => {
     const seq = ++chartsRequestSeq.current
@@ -406,7 +450,25 @@ export default function useFanChartData() {
     return { axes: nextAxes, calibration }
   }
 
+  const requestDirtyGuard = (action, message = 'Сохранить изменения перед переходом?') => {
+    if (typeof action !== 'function') return undefined
+    if (!dirtyRef.current) return action()
+    setPendingDirtyAction({ action, message })
+    return undefined
+  }
+
   const handleSearch = async () => {
+    if (dirtyRef.current) {
+      setPendingDirtyAction({
+        action: performSearch,
+        message: 'Сохранить изменения перед новым поиском? Несохранённые изменения будут потеряны.',
+      })
+      return
+    }
+    await performSearch()
+  }
+
+  const performSearch = async () => {
     const query = productId.trim()
     const seq = ++chartsRequestSeq.current
     setLoading(true)
@@ -438,7 +500,7 @@ export default function useFanChartData() {
     setHistory({ past: [], future: [] })
   }
 
-  const handleSelectChart = async (chart) => {
+  const loadChart = async (chart) => {
     setActiveCurveId(null)
     setSelectedPoint(null)
     setHistory({ past: [], future: [] })
@@ -472,6 +534,7 @@ export default function useFanChartData() {
         })),
       })))
       normalizeLoadedExtras(chart, xDomain, yDomain)
+      setBaselineResetTick(prev => prev + 1)
       setMode('view')
       return
     }
@@ -503,8 +566,20 @@ export default function useFanChartData() {
         })),
       })))
       normalizeLoadedExtras(data, xDomain, yDomain)
+      setBaselineResetTick(prev => prev + 1)
     }
     setLoading(false)
+  }
+
+  const handleSelectChart = async (chart, opts = {}) => {
+    if (!opts.skipDirtyGuard && dirtyRef.current) {
+      setPendingDirtyAction({
+        action: () => loadChart(chart),
+        message: 'Сохранить изменения перед переходом к другому графику? Несохранённые изменения будут потеряны.',
+      })
+      return
+    }
+    return loadChart(chart)
   }
 
   useEffect(() => {
@@ -1105,28 +1180,26 @@ export default function useFanChartData() {
         y_max: selectedChart.yDomain?.[1] ?? 1000,
         scale_type: selectedChart.scaleType ?? 'log',
       })
-      if (ok) {
-        const realId = data.id
-        const realChart = { ...selectedChart, id: realId }
-        setSelectedChart(realChart)
-        setCharts(prev => prev.map(c =>
-          c.id === selectedChart.id ? { ...c, id: realId } : c
-        ))
-        if (pendingBackgroundFile) {
-          const upload = await selectionApi.fanChartUploadBackground(realId, pendingBackgroundFile)
-          if (upload.ok) {
-            const url = normalizeBackgroundUrl(
-              upload.data?.data?.background_image ?? upload.data?.background_image ?? null,
-            )
-            if (url) setBackgroundImage(url)
-            setPendingBackgroundFile(null)
-          }
+      if (!ok) return false
+      const realId = data.id
+      const realChart = { ...selectedChart, id: realId }
+      setSelectedChart(realChart)
+      setCharts(prev => prev.map(c =>
+        c.id === selectedChart.id ? { ...c, id: realId } : c
+      ))
+      if (pendingBackgroundFile) {
+        const upload = await selectionApi.fanChartUploadBackground(realId, pendingBackgroundFile)
+        if (upload.ok) {
+          const url = normalizeBackgroundUrl(
+            upload.data?.data?.background_image ?? upload.data?.background_image ?? null,
+          )
+          if (url) setBackgroundImage(url)
+          setPendingBackgroundFile(null)
         }
-        await doSaveCurves(realId, realChart)
       }
-      return
+      return await doSaveCurves(realId, realChart)
     }
-    await doSaveCurves(selectedChart.id, selectedChart)
+    return await doSaveCurves(selectedChart.id, selectedChart)
   }
 
   // Единый сборщик payload для сохранения графика и «Сохранить как копию».
@@ -1286,13 +1359,16 @@ export default function useFanChartData() {
         const secondOk = second.ok && second.data?.success !== false
         setSaving(false)
         setSaveStatus(secondOk ? 'ok' : 'error')
+        if (secondOk) setBaselineResetTick(prev => prev + 1)
         setTimeout(() => setSaveStatus(null), 3000)
-        return
+        return secondOk
       }
     }
     setSaving(false)
     setSaveStatus(savedOk ? 'ok' : 'error')
+    if (savedOk) setBaselineResetTick(prev => prev + 1)
     setTimeout(() => setSaveStatus(null), 3000)
+    return savedOk
   }
 
   const handleChartCreated = (chart) => {
@@ -1350,6 +1426,61 @@ export default function useFanChartData() {
     await handleSelectChart(withId)
     return { ok: true, chart: withId }
   }
+
+  const editableSnapshot = useMemo(() => buildEditableSnapshot({
+    chartData,
+    axes,
+    layerSettings,
+    annotations,
+    backgroundCalibration,
+    selectedChart,
+  }), [chartData, axes, layerSettings, annotations, backgroundCalibration, selectedChart])
+  const editableSignature = useMemo(
+    () => snapshotSignature(editableSnapshot),
+    [editableSnapshot],
+  )
+
+  useEffect(() => {
+    const idStr = selectedChart?.id != null ? String(selectedChart.id) : null
+    if (!idStr || chartData == null) {
+      activeChartIdRef.current = null
+      baselineSignatureRef.current = null
+      lastBaselineTickRef.current = baselineResetTick
+      setIsDirty(false)
+      return
+    }
+    if (
+      lastBaselineTickRef.current !== baselineResetTick
+      || activeChartIdRef.current !== idStr
+      || baselineSignatureRef.current == null
+    ) {
+      lastBaselineTickRef.current = baselineResetTick
+      activeChartIdRef.current = idStr
+      baselineSignatureRef.current = editableSignature
+      setIsDirty(false)
+      return
+    }
+    const dirty = editableSignature !== baselineSignatureRef.current
+    setIsDirty(prev => (prev === dirty ? prev : dirty))
+  }, [editableSignature, selectedChart?.id, chartData, baselineResetTick])
+
+  const confirmDirtySave = async () => {
+    const pending = pendingDirtyAction
+    if (!pending) return false
+    const saved = await handleSave()
+    if (!saved) return false
+    setPendingDirtyAction(null)
+    await pending.action?.()
+    return true
+  }
+
+  const leaveDirtyAction = () => {
+    const pending = pendingDirtyAction
+    setPendingDirtyAction(null)
+    return pending?.action?.()
+  }
+
+  const cancelDirtyAction = () => setPendingDirtyAction(null)
 
   const xScaleFactor = selectedChart?.x_scale_factor ?? 1.0
   const yScaleFactor = selectedChart?.y_scale_factor ?? 1.0
@@ -1439,5 +1570,11 @@ export default function useFanChartData() {
     undo, redo,
     canUndo: history.past.length > 0,
     canRedo: history.future.length > 0,
+    isDirty,
+    pendingDirtyAction,
+    requestDirtyGuard,
+    confirmDirtySave,
+    leaveDirtyAction,
+    cancelDirtyAction,
   }
 }

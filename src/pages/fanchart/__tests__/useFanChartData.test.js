@@ -221,6 +221,47 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.chartData[0].id).toBe(555)
   })
 
+  it('отслеживает несохранённые изменения и откатывает dirty через undo', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    expect(result.current.isDirty).toBe(false)
+    act(() => { result.current.handleCurveUpdate(10, { label: 'n=999' }) })
+    expect(result.current.isDirty).toBe(true)
+    act(() => { result.current.undo() })
+    expect(result.current.isDirty).toBe(false)
+  })
+
+  it('при переходе на другой график с изменениями показывает отложенное действие, поддерживает «Оставить» и «Сохранить»', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.handleCurveUpdate(10, { label: 'n=999' }) })
+    expect(result.current.isDirty).toBe(true)
+
+    await act(async () => { await result.current.handleSelectChart(chart2) })
+    expect(result.current.selectedChart.id).toBe(1)
+    expect(result.current.pendingDirtyAction).toBeTruthy()
+    act(() => { result.current.cancelDirtyAction() })
+    expect(result.current.pendingDirtyAction).toBeNull()
+    expect(result.current.selectedChart.id).toBe(1)
+    expect(result.current.isDirty).toBe(true)
+
+    await act(async () => { await result.current.handleSelectChart(chart2) })
+    act(() => { result.current.leaveDirtyAction() })
+    expect(result.current.selectedChart.id).toBe(2)
+    expect(result.current.pendingDirtyAction).toBeNull()
+    expect(result.current.isDirty).toBe(false)
+
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.handleCurveUpdate(10, { label: 'n=777' }) })
+    selectionApi.fanChartSave.mockResolvedValueOnce(ok({ success: true }))
+    await act(async () => { await result.current.handleSelectChart(chart2) })
+    expect(result.current.pendingDirtyAction).toBeTruthy()
+    await act(async () => { await result.current.confirmDirtySave() })
+    expect(selectionApi.fanChartSave).toHaveBeenCalledWith(1, expect.any(Object))
+    expect(result.current.selectedChart.id).toBe(2)
+    expect(result.current.pendingDirtyAction).toBeNull()
+  })
+
   it('сохраняет позицию метки кривой в annotations служебной записью', async () => {
     const { result } = renderHook(() => useFanChartData())
     await act(async () => { await result.current.handleSelectChart(chart1) })

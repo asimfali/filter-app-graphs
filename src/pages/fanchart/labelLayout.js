@@ -258,8 +258,8 @@ function buildCandidates(anchor, size, gap) {
     if (d >= belowMinD) {
       const downShelfY = anchorY + d
       const downBoxY = boxYForShelf(downShelfY)
-      add(anchorX + d, downBoxY, 55)
-      add(anchorX - d - w, downBoxY, 55)
+      add(anchorX + d, downBoxY, 0)
+      add(anchorX - d - w, downBoxY, 0)
     }
   }
   return candidates
@@ -450,7 +450,13 @@ export function layoutLabels({
         + Math.abs(centerX - anchor.x) * 0.2
         + anchor.penalty
         + bonus
-      if (centerY > anchor.y + 2) cost += 65
+      // Контекстное направление выноски: в нижней половине поля подписи
+      // смещаем вниз, в верхней — вверх (если мешают линии/границы, можно иначе).
+      const boundsCenterY = safeBounds.top + (safeBounds.bottom - safeBounds.top) / 2
+      const preferDown = anchor.y > boundsCenterY
+      const labelIsDown = centerY > anchor.y + 2
+      if (labelIsDown === preferDown) cost -= 20
+      else cost += 60
       // Мягко предпочитаем выносить подпись наружу от пучка кривых,
       // если это не сильно удлиняет лидер.
       if (clusterCenter) {
