@@ -200,6 +200,9 @@ export default function useFanChartData() {
   const [traceMode, setTraceMode] = useState(false)
   const [traceAnchors, setTraceAnchors] = useState([])
   const [tracePreview, setTracePreview] = useState(null)
+  const [traceBatchMode, setTraceBatchMode] = useState(false)
+  const [traceBatchAnchors, setTraceBatchAnchors] = useState([])
+  const [traceBatchPreview, setTraceBatchPreview] = useState([])
   const [traceResultVisible, setTraceResultVisible] = useState(false)
 
   const [duplicating, setDuplicating] = useState(false)
@@ -403,6 +406,9 @@ export default function useFanChartData() {
     setTraceMode(false)
     setTraceAnchors([])
     setTracePreview(null)
+    setTraceBatchMode(false)
+    setTraceBatchAnchors([])
+    setTraceBatchPreview([])
     setTraceResultVisible(false)
     setNetworkCurve(null)
     setOperatingPoint(null)
@@ -442,6 +448,9 @@ export default function useFanChartData() {
     setTraceMode(false)
     setTraceAnchors([])
     setTracePreview(null)
+    setTraceBatchMode(false)
+    setTraceBatchAnchors([])
+    setTraceBatchPreview([])
     setTraceResultVisible(false)
     setNetworkCurve(null)
     setOperatingPoint(null)
@@ -881,8 +890,23 @@ export default function useFanChartData() {
   }
 
   useEffect(() => {
-    if (!traceMode) setTraceResultVisible(false)
+    if (!traceMode) {
+      setTraceResultVisible(false)
+      setTraceBatchMode(false)
+      setTraceBatchAnchors([])
+      setTraceBatchPreview([])
+    }
   }, [traceMode])
+
+  const handleTraceClick = (pt) => {
+    if (!pt) return
+    if (traceBatchMode) {
+      setTraceBatchAnchors(prev => [...prev, pt])
+      setTraceBatchPreview([])
+    } else {
+      setTraceAnchors(prev => [...prev, pt])
+    }
+  }
 
   const handleApplyTracePoints = (points, { replace = false, curveType = null } = {}) => {
     if (!points?.length) return null
@@ -932,6 +956,40 @@ export default function useFanChartData() {
     return activeCurveId
   }
 
+  const handleApplyTraceBatch = (results, { curveType = null } = {}) => {
+    const valid = (Array.isArray(results) ? results : [])
+      .map(item => (item && Array.isArray(item.points) ? item.points : item))
+      .filter(points => Array.isArray(points) && points.length >= 2)
+    if (!valid.length) return []
+    const targetType = curveType ?? activeLayer
+    if (layerSettings.layers?.[targetType]?.locked) return []
+    recordHistory()
+    const existingCount = (chartData || []).filter(c => c.curve_type === targetType).length
+    const prefix = getLayerPrefix(targetType, layerSettings)
+    const created = valid.map((points, idx) => {
+      const num = existingCount + idx + 1
+      return {
+        id: tempId('curve_'),
+        curve_type: targetType,
+        label: prefix
+          ? ensureCurveLabel(`${prefix}${num}`, targetType, layerSettings)
+          : `Кривая ${num}`,
+        param_value: null,
+        param_unit: '',
+        interpolation: 'spline',
+        color: null,
+        points: [...points].sort((a, b) => a.x - b.x),
+      }
+    })
+    setChartData(prev => [...(prev || []), ...created])
+    // Не выбираем одну из новых кривых, чтобы все результаты были видны одинаково.
+    setActiveCurveId(null)
+    if (targetType !== activeLayer) setActiveLayer(targetType)
+    setSelectedPoint(null)
+    setTraceResultVisible(true)
+    return created.map(c => c.id)
+  }
+
   const handleSelectCurve = (curveId) => {
     setActiveCurveId(String(curveId))
     const curve = (chartData || []).find(c => String(c.id) === String(curveId))
@@ -939,6 +997,8 @@ export default function useFanChartData() {
     setSelectedPoint(null)
     setTraceAnchors([])
     setTracePreview(null)
+    setTraceBatchAnchors([])
+    setTraceBatchPreview([])
   }
 
   const handleSelectLayer = (layer) => {
@@ -953,6 +1013,8 @@ export default function useFanChartData() {
     setSelectedPoint(null)
     setTraceAnchors([])
     setTracePreview(null)
+    setTraceBatchAnchors([])
+    setTraceBatchPreview([])
   }
 
   const handleUpdatePoint = (curveId, pointIndex, patch) => {
@@ -1552,6 +1614,8 @@ export default function useFanChartData() {
     handleCurveUpdate, handleCurveTranslated, handleDeleteCurve, handleSelectCurve, handleSelectLayer,
     handleInsertPoint: handleAddPoint,
     handleApplyTracePoints,
+    handleApplyTraceBatch,
+    handleTraceClick,
     handleCopyCurve, pasteCurveFromClipboard, handleDuplicateCurve,
     curveClipboard,
 
@@ -1563,6 +1627,9 @@ export default function useFanChartData() {
     traceMode, setTraceMode,
     traceAnchors, setTraceAnchors,
     tracePreview, setTracePreview,
+    traceBatchMode, setTraceBatchMode,
+    traceBatchAnchors, setTraceBatchAnchors,
+    traceBatchPreview, setTraceBatchPreview,
     traceResultVisible,
 
     duplicating, handleDuplicateChart,

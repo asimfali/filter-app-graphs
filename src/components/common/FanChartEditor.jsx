@@ -52,6 +52,8 @@ const CURVE_COLORS = {
   NETWORK: '#6b7280',
 }
 
+const TRACE_BATCH_COLORS = ['#f59e0b', '#2563eb', '#16a34a', '#dc2626', '#7c3aed', '#0891b2']
+
 export const CURVE_TYPE_LABELS = {
   PRESSURE: 'Давление Pv(Q)',
   EFFICIENCY: 'КПД η(Q)',
@@ -135,6 +137,8 @@ export default function FanChartEditor({
   traceShowCurves = false,
   traceAnchors = [],
   tracePreview = null,
+  traceBatchAnchors = [],
+  traceBatchPreview = [],
   onTraceClick = null,
   ocrItems = [],
   ocrPickMode = false,
@@ -1309,6 +1313,47 @@ export default function FanChartEditor({
               data-export-ignore="true"
             />
           )}
+          {traceMode && primaryXScale && primaryYScale && traceBatchAnchors?.map((a, i) => {
+            const pairIndex = Math.floor(i / 2)
+            const isStart = i % 2 === 0
+            const color = TRACE_BATCH_COLORS[pairIndex % TRACE_BATCH_COLORS.length]
+            return (
+              <g key={`trace-batch-anchor-${i}`} pointerEvents="none" data-export-ignore="true">
+                <circle
+                  cx={primaryXScale(a.x)} cy={primaryYScale(a.y)} r={5}
+                  fill={color} stroke="white" strokeWidth={1.5}
+                />
+                <text
+                  x={primaryXScale(a.x)} y={primaryYScale(a.y) - 9}
+                  textAnchor="middle" fontSize={10} fontWeight="600" fill={color}
+                  style={{ paintOrder: 'stroke', stroke: 'white', strokeWidth: 2 }}
+                >
+                  {`${pairIndex + 1}${isStart ? 'н' : 'к'}`}
+                </text>
+              </g>
+            )
+          })}
+          {traceMode && traceScales.xScale && traceScales.yScale
+            && traceBatchPreview?.map((item, i) => {
+              const points = item?.points?.length >= 2 ? item.points : null
+              if (!points) return null
+              const color = TRACE_BATCH_COLORS[i % TRACE_BATCH_COLORS.length]
+              return (
+                <LinePath
+                  key={`trace-batch-preview-${i}`}
+                  data={points}
+                  x={d => traceScales.xScale(d.x)}
+                  y={d => traceScales.yScale(d.y)}
+                  curve={curveMonotoneX}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={2}
+                  strokeDasharray="4 3"
+                  pointerEvents="none"
+                  data-export-ignore="true"
+                />
+              )
+            })}
 
             {ocrPickBoxes.length > 0 && (
               <g data-export-ignore="true">

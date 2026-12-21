@@ -426,12 +426,19 @@ export default function FanChartEditorPanel({ editor }) {
                       setAnchors={editor.setTraceAnchors}
                       preview={editor.tracePreview}
                       setPreview={editor.setTracePreview}
+                      batchMode={editor.traceBatchMode}
+                      setBatchMode={editor.setTraceBatchMode}
+                      batchAnchors={editor.traceBatchAnchors}
+                      setBatchAnchors={editor.setTraceBatchAnchors}
+                      batchPreview={editor.traceBatchPreview}
+                      setBatchPreview={editor.setTraceBatchPreview}
                       activeCurveId={editor.activeCurveId}
                       activeCurveLabel={activeCurve?.label}
                       activeLayerType={activeCurve?.curve_type ?? editor.activeLayer}
                       onSelectLayer={editor.handleSelectLayer}
                       axes={editor.axes}
                       onApplyPoints={editor.handleApplyTracePoints}
+                      onApplyBatchPoints={editor.handleApplyTraceBatch}
                       onFinish={() => {
                         editor.setActiveCurveId(null)
                         editor.setSelectedPoint(null)
@@ -716,7 +723,9 @@ export default function FanChartEditorPanel({ editor }) {
                   traceShowCurves={editor.traceResultVisible}
                   traceAnchors={editor.traceAnchors}
                   tracePreview={editor.tracePreview}
-                  onTraceClick={(pt) => editor.setTraceAnchors(prev => [...prev, pt])}
+                  traceBatchAnchors={editor.traceBatchAnchors}
+                  traceBatchPreview={editor.traceBatchPreview}
+                  onTraceClick={editor.handleTraceClick}
                   ocrItems={cachedOcrItems}
                   ocrPickMode={labelPickMode}
                   onPickOcrText={(text) => {

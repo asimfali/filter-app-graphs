@@ -4,6 +4,7 @@ import {
   findNearestVerticalLine,
   simplifyPolyline,
   traceCurvePoints,
+  traceCurvePointsBatch,
 } from '../imageTracing'
 
 function makeImage(width, height, drawLine) {
@@ -316,5 +317,56 @@ describe('traceCurvePoints', () => {
   it('возвращает пустой список без двух якорей', () => {
     const img = makeImage(10, 10, () => {})
     expect(traceCurvePoints(img, [], null)).toEqual([])
+  })
+})
+
+describe('traceCurvePointsBatch', () => {
+  const makeTwoCurvesImage = () => {
+    const width = 200
+    const height = 140
+    const { image, drawPath } = makeCanvas(width, height)
+    const topY = x => 40 + 10 * Math.sin((x - 10) / 180 * Math.PI)
+    const bottomY = x => 95 - 12 * Math.sin((x - 10) / 180 * Math.PI)
+    const drawCurve = (fn, color) => {
+      const pts = []
+      for (let x = 10; x <= 190; x += 2) pts.push({ x, y: fn(x) })
+      drawPath(pts, color, 4)
+    }
+    drawCurve(topY, [60, 60, 60])
+    drawCurve(bottomY, [70, 150, 215])
+    const calibration = {
+      version: 1, image_width: width, image_height: height,
+      x: { scale_type: 'linear', refs: [{ px: 0, value: 0 }, { px: width, value: width }] },
+      y: { scale_type: 'linear', refs: [{ px: 0, value: height }, { px: height, value: 0 }] },
+    }
+    return { image, calibration, topY, bottomY }
+  }
+
+  it('трассирует несколько кривых независимо по одной подложке', () => {
+    const { image, calibration, topY, bottomY } = makeTwoCurvesImage()
+    const results = traceCurvePointsBatch(image, [
+      [{ x: 15, y: topY(15) }, { x: 185, y: topY(185) }],
+      [{ x: 15, y: bottomY(15) }, { x: 185, y: bottomY(185) }],
+    ], calibration, { corridor: 24, sensitivity: 0.8, tolerance: 1.5, maxGap: 0 })
+    expect(results).toHaveLength(2)
+    expect(results[0].error).toBeNull()
+    expect(results[1].error).toBeNull()
+    for (const p of results[0].points) {
+      expect(Math.abs((140 - p.y) - topY(p.x))).toBeLessThan(5)
+    }
+    for (const p of results[1].points) {
+      expect(Math.abs((140 - p.y) - bottomY(p.x))).toBeLessThan(5)
+    }
+  })
+
+  it('не роняет остальные пары, если одна пара неполная', () => {
+    const { image, calibration, topY } = makeTwoCurvesImage()
+    const results = traceCurvePointsBatch(image, [
+      [{ x: 15, y: topY(15) }, { x: 185, y: topY(185) }],
+      [{ x: 15, y: topY(15) }],
+    ], calibration, { corridor: 24, sensitivity: 0.8, tolerance: 1.5, maxGap: 0 })
+    expect(results[0].points.length).toBeGreaterThan(2)
+    expect(results[0].error).toBeNull()
+    expect(results[1].error).toBeTruthy()
   })
 })

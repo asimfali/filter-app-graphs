@@ -709,11 +709,10 @@ export async function imageDataToObjectUrl(imageData) {
   return blob ? URL.createObjectURL(blob) : null
 }
 
-export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, options = {}) {
-  if (!imageData || !calibration || !anchorsOriginalPx || anchorsOriginalPx.length < 2) {
+function traceCurvePointsOnImage(cleanImage, anchorsOriginalPx, calibration, options = {}) {
+  if (!cleanImage || !calibration || !anchorsOriginalPx || anchorsOriginalPx.length < 2) {
     return []
   }
-  const cleanImage = removeGridLines(imageData, calibration)
   const origW = cleanImage.originalWidth || cleanImage.width
   const origH = cleanImage.originalHeight || cleanImage.height
   const scaleX = cleanImage.width / origW
@@ -749,7 +748,7 @@ export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, opti
     // Для гладких кривых достаточно несколько опорных точек: мягко увеличиваем
     // допуск RDP, пока не уложимся в заданный лимит.
     let tol = Math.max(0.2, tolerance)
-    const maxTol = Math.max(imageData.width, imageData.height) * 0.15
+    const maxTol = Math.max(cleanImage.width, cleanImage.height) * 0.15
     let guard = 0
     while (simplified.length > maxPoints && tol < maxTol && guard++ < 20) {
       tol *= 1.5
@@ -774,6 +773,39 @@ export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, opti
   // предпросмотр и сохранённая линия выглядят по-разному.
   result.sort((a, b) => a.x - b.x)
   return result
+}
+
+export function traceCurvePoints(imageData, anchorsOriginalPx, calibration, options = {}) {
+  if (!imageData || !calibration || !anchorsOriginalPx || anchorsOriginalPx.length < 2) {
+    return []
+  }
+  const cleanImage = removeGridLines(imageData, calibration)
+  return traceCurvePointsOnImage(cleanImage, anchorsOriginalPx, calibration, options)
+}
+
+/**
+ * Пакетная трассировка: несколько кривых по одной подготовленной подложке.
+ * curvesAnchorsOriginalPx — массив пар [{x,y},{x,y}] (начало и конец кривой).
+ * Подложка очищается от сетки один раз; каждая пара трассируется независимо
+ * со своим цветовым профилем. Возвращает массив {points, error} в том же порядке.
+ */
+export function traceCurvePointsBatch(imageData, curvesAnchorsOriginalPx, calibration, options = {}) {
+  const pairs = Array.isArray(curvesAnchorsOriginalPx) ? curvesAnchorsOriginalPx : []
+  if (!pairs.length) return []
+  if (!imageData || !calibration) {
+    return pairs.map(() => ({ points: [], error: 'Нет подложки или калибровки' }))
+  }
+  const cleanImage = removeGridLines(imageData, calibration)
+  return pairs.map((anchors) => {
+    if (!Array.isArray(anchors) || anchors.length < 2) {
+      return { points: [], error: 'Нужны точка начала и конца' }
+    }
+    const points = traceCurvePointsOnImage(cleanImage, anchors, calibration, options)
+    if (!points || points.length < 2) {
+      return { points: [], error: 'Не удалось построить путь по подложке' }
+    }
+    return { points, error: null }
+  })
 }
 
 function loadImageElement(url) {
