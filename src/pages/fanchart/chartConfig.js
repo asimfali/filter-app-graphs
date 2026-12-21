@@ -49,6 +49,14 @@ export const DEFAULT_LAYER_LINE_WIDTHS = {
   NETWORK: 2,
 }
 
+export const DEFAULT_LAYER_LABEL_LINE_WIDTHS = {
+  PRESSURE: 0.75,
+  EFFICIENCY: 0.75,
+  POWER: 0.75,
+  TIP_SPEED: 0.75,
+  NETWORK: 0.75,
+}
+
 export const DEFAULT_LAYER_LABEL_FONT_SIZES = {
   PRESSURE: 10,
   EFFICIENCY: 10,
@@ -128,6 +136,14 @@ export function getLayerLabelFontSize(curveType, layerSettings = null) {
   return DEFAULT_LAYER_LABEL_FONT_SIZES[curveType] ?? 10
 }
 
+export function getLayerLabelLineWidth(curveType, layerSettings = null) {
+  const configured = Number(layerSettings?.layers?.[curveType]?.label_line_width)
+  if (Number.isFinite(configured) && configured > 0) {
+    return Math.max(0.2, Math.min(6, configured))
+  }
+  return DEFAULT_LAYER_LABEL_LINE_WIDTHS[curveType] ?? 0.75
+}
+
 export function getCurveLabelPlaceholder(curveType) {
   return DEFAULT_LAYER_PLACEHOLDERS[curveType] ?? 'Метка кривой'
 }
@@ -195,6 +211,7 @@ export function defaultLayerSettings() {
       suffix: DEFAULT_LAYER_SUFFIXES[type],
       line_width: DEFAULT_LAYER_LINE_WIDTHS[type],
       label_font_size: DEFAULT_LAYER_LABEL_FONT_SIZES[type],
+      label_line_width: DEFAULT_LAYER_LABEL_LINE_WIDTHS[type],
     }])),
   }
 }
@@ -226,6 +243,9 @@ export function normalizeLayerSettings(raw) {
         label_font_size: Number.isFinite(Number(src.label_font_size)) && Number(src.label_font_size) > 0
           ? Math.max(6, Math.min(48, Number(src.label_font_size)))
           : layers[type].label_font_size,
+        label_line_width: Number.isFinite(Number(src.label_line_width)) && Number(src.label_line_width) > 0
+          ? Math.max(0.2, Math.min(6, Number(src.label_line_width)))
+          : layers[type].label_line_width,
       }
     }
   }
@@ -349,25 +369,38 @@ export function normalizeAnnotations(raw) {
   if (!Array.isArray(raw)) return []
   return raw
     .filter(a => a && typeof a === 'object')
-    .map((a, i) => ({
-      id: typeof a.id === 'string' && a.id ? a.id : `ann_${i}_${Date.now()}`,
-      kind: typeof a.kind === 'string' ? a.kind : null,
-      text: typeof a.text === 'string' ? a.text : '',
-      curve_id: a.curve_id ?? null,
-      point_index: Number.isInteger(a.point_index) ? a.point_index : null,
-      anchor: {
-        x: numOr(a.anchor?.x, 0),
-        y: numOr(a.anchor?.y, 0),
-      },
-      label: {
-        x: numOr(a.label?.x, numOr(a.anchor?.x, 0)),
-        y: numOr(a.label?.y, numOr(a.anchor?.y, 0)),
-      },
-      color: typeof a.color === 'string' && a.color ? a.color : '#111827',
-      font_size: Number.isFinite(Number(a.font_size)) ? Number(a.font_size) : 11,
-      show_leader: a.show_leader !== false,
-      layer_type: typeof a.layer_type === 'string' ? a.layer_type : null,
-    }))
+    .map((a, i) => {
+      const kind = typeof a.kind === 'string' ? a.kind : null
+      const hasAnchorObject = Boolean(a.anchor && typeof a.anchor === 'object')
+      const rawAnchorX = hasAnchorObject ? numOr(a.anchor.x, NaN) : NaN
+      const rawAnchorY = hasAnchorObject ? numOr(a.anchor.y, NaN) : NaN
+      const hasAnchor = Number.isFinite(rawAnchorX) && Number.isFinite(rawAnchorY)
+      const labelX = numOr(a.label?.x, hasAnchor ? rawAnchorX : 0)
+      const labelY = numOr(a.label?.y, hasAnchor ? rawAnchorY : 0)
+      return {
+        id: typeof a.id === 'string' && a.id ? a.id : `ann_${i}_${Date.now()}`,
+        kind,
+        text: typeof a.text === 'string' ? a.text : '',
+        curve_id: a.curve_id ?? null,
+        point_index: Number.isInteger(a.point_index) ? a.point_index : null,
+        // У служебной записи позиции метки кривой якорь может отсутствовать:
+        // тогда он продолжает вычисляться по самой кривой.
+        anchor: kind === 'curve_label'
+          ? (hasAnchor ? { x: rawAnchorX, y: rawAnchorY } : null)
+          : {
+            x: hasAnchor ? rawAnchorX : labelX,
+            y: hasAnchor ? rawAnchorY : labelY,
+          },
+        label: { x: labelX, y: labelY },
+        color: typeof a.color === 'string' && a.color ? a.color : '#111827',
+        font_size: Number.isFinite(Number(a.font_size)) ? Number(a.font_size) : 11,
+        show_leader: a.show_leader !== false,
+        layer_type: typeof a.layer_type === 'string' ? a.layer_type : null,
+        // Старые записи без флага считаем ручными: так автораскладка не
+        // сдвинет то, что пользователь уже расставил вручную.
+        manual: typeof a.manual === 'boolean' ? a.manual : true,
+      }
+    })
 }
 
 function pixelToDataRaw(px, refs, scaleType) {

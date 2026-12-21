@@ -1,0 +1,285 @@
+import { describe, it, expect } from 'vitest'
+import {
+  computeLabelGeometry,
+  layoutLabels,
+  MIN_LEADER_LENGTH_PX,
+} from '../labelLayout'
+
+function boxesOverlap(a, b, gap = 0) {
+  return a.x < b.x + b.width + gap
+    && a.x + a.width + gap > b.x
+    && a.y < b.y + b.height + gap
+    && a.y + a.height + gap > b.y
+}
+
+const overlapCheck = boxesOverlap
+
+describe('labelLayout — полка выноски', () => {
+  it('ведёт лидер под 45° и достраивает полку под текстом', () => {
+    const left = computeLabelGeometry({
+      text: 'η=0,62', fontSize: 10,
+      labelX: 100, labelY: 50, anchorX: 70, anchorY: 100,
+      showLeader: true,
+    })
+    expect(left.shelf).toBeTruthy()
+    expect(left.leader).toBeTruthy()
+    expect(left.shelf.y1).toBeGreaterThan(left.labelY)
+    expect(left.shelf.x1).toBeLessThanOrEqual(left.labelX)
+    expect(left.shelf.x2).toBeGreaterThanOrEqual(left.labelX)
+    expect(left.leader.y2).toBe(left.shelf.y1)
+    expect(left.leader.x2).toBeGreaterThanOrEqual(left.shelf.x1)
+    expect(left.leader.x2).toBeLessThanOrEqual(left.shelf.x2)
+    // Лидер строго под 45°: |dx| = |dy|.
+    expect(Math.abs(left.leader.x2 - left.leader.x1))
+      .toBeCloseTo(Math.abs(left.leader.y2 - left.leader.y1), 5)
+
+    const right = computeLabelGeometry({
+      text: 'η=0,62', fontSize: 10,
+      labelX: 100, labelY: 50, anchorX: 230, anchorY: 100,
+      showLeader: true,
+    })
+    expect(Math.abs(right.leader.x2 - right.leader.x1))
+      .toBeCloseTo(Math.abs(right.leader.y2 - right.leader.y1), 5)
+  })
+
+  it('без линии-указателя не рисует ни лидера, ни полки', () => {
+    const hidden = computeLabelGeometry({
+      text: 'η=0,62', fontSize: 10,
+      labelX: 100, labelY: 50, anchorX: 70, anchorY: 100,
+      showLeader: false,
+    })
+    expect(hidden.shelf).toBeNull()
+    expect(hidden.leader).toBeNull()
+    expect(hidden.boxH).toBeLessThan(leftBoxHeight())
+  })
+})
+
+function leftBoxHeight() {
+  return computeLabelGeometry({
+    text: 'η=0,62', fontSize: 10,
+    labelX: 100, labelY: 50, anchorX: 70, anchorY: 100,
+    showLeader: true,
+  }).boxH
+}
+
+describe('labelLayout — автоматическая раскладка', () => {
+  const bounds = { left: 0, top: 0, right: 500, bottom: 320 }
+
+  it('разводит подписи с одинаковым якорем без наложений и в пределах поля', () => {
+    const items = [
+      { id: 'a', text: 'η=0,62', fontSize: 10, anchorX: 120, anchorY: 100, manual: false, showLeader: true },
+      { id: 'b', text: 'η=0,7', fontSize: 10, anchorX: 120, anchorY: 100, manual: false, showLeader: true },
+      { id: 'c', text: 'η=0,66', fontSize: 10, anchorX: 140, anchorY: 110, manual: false, showLeader: true },
+    ]
+    const result = layoutLabels({ items, bounds, gap: 4 })
+    expect(result).toHaveLength(3)
+    for (const r of result) {
+      expect(r.fixed).toBe(false)
+      expect(r.geometry.box.x).toBeGreaterThanOrEqual(bounds.left)
+      expect(r.geometry.box.y).toBeGreaterThanOrEqual(bounds.top)
+      expect(r.geometry.box.x + r.geometry.box.width).toBeLessThanOrEqual(bounds.right)
+      expect(r.geometry.box.y + r.geometry.box.height).toBeLessThanOrEqual(bounds.bottom)
+    }
+    for (let i = 0; i < result.length; i++) {
+      for (let j = i + 1; j < result.length; j++) {
+        expect(boxesOverlap(result[i].geometry.box, result[j].geometry.box)).toBe(false)
+      }
+    }
+  })
+
+  it('ручная подпись остаётся на месте и служит препятствием для авто', () => {
+    const items = [
+      {
+        id: 'manual', text: 'ручная', fontSize: 10,
+        anchorX: 100, anchorY: 100, labelX: 150, labelY: 90,
+        manual: true, showLeader: true,
+      },
+      {
+        id: 'auto', text: 'авто', fontSize: 10,
+        anchorX: 100, anchorY: 100, manual: false, showLeader: true,
+      },
+    ]
+    const result = layoutLabels({ items, bounds, gap: 4 })
+    const manual = result.find(r => r.id === 'manual')
+    const auto = result.find(r => r.id === 'auto')
+    expect(manual.fixed).toBe(true)
+    expect(manual.labelX).toBe(150)
+    expect(manual.labelY).toBe(90)
+    expect(auto.fixed).toBe(false)
+    expect(boxesOverlap(manual.geometry.box, auto.geometry.box)).toBe(false)
+  })
+
+  it('обходит препятствия (оси) и находит свободное место', () => {
+    const items = [{
+      id: 'a', text: 'η=0,7', fontSize: 10,
+      anchorX: 50, anchorY: 50, manual: false, showLeader: true,
+    }]
+    const obstacles = [
+      { x: 0, y: 0, width: 500, height: 45 },
+      { x: 0, y: 0, width: 70, height: 320 },
+    ]
+    const result = layoutLabels({ items, bounds, obstacles, gap: 4 })
+    const box = result[0].geometry.box
+    expect(obstacles.some(o => boxesOverlap(box, o, 4))).toBe(false)
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.y).toBeGreaterThanOrEqual(0)
+  })
+
+  it('скользит якорем по кандидатам на кривой и выбирает лучший', () => {
+    const items = [{
+      id: 'a', text: 'η=0,7', fontSize: 10,
+      anchorX: 100, anchorY: 100,
+      anchorCandidates: [
+        { x: 100, y: 100, penalty: 1000 },
+        { x: 300, y: 100, penalty: 0 },
+      ],
+      manual: false, showLeader: true,
+    }]
+    const result = layoutLabels({ items, bounds, gap: 4 })
+    expect(result).toHaveLength(1)
+    expect(result[0].anchorX).toBe(300)
+    expect(result[0].anchorY).toBe(100)
+    expect(result[0].geometry.anchor).toEqual({ x: 300, y: 100 })
+  })
+
+  it('обязательно оставляет видимый лидер-выноску у каждой подписи', () => {
+    const items = Array.from({ length: 5 }, (_, i) => ({
+      id: `l${i}`,
+      text: `η=0,6${i}`,
+      fontSize: 10,
+      anchorX: 100,
+      anchorY: 100,
+      manual: false,
+      showLeader: true,
+    }))
+    const result = layoutLabels({ items, bounds, gap: 4 })
+    for (const r of result) {
+      const leader = r.geometry.leader
+      expect(leader).toBeTruthy()
+      const length = Math.hypot(leader.x2 - leader.x1, leader.y2 - leader.y1)
+      expect(length).toBeGreaterThanOrEqual(MIN_LEADER_LENGTH_PX - 1e-6)
+      expect(Math.abs(leader.y2 - leader.y1)).toBeGreaterThanOrEqual(4 - 1e-6)
+      expect(Math.abs(leader.x2 - leader.x1))
+        .toBeCloseTo(Math.abs(leader.y2 - leader.y1), 5)
+    }
+  })
+
+  it('избегает пересечений лидера/полки с линиями, если есть альтернатива', () => {
+    const items = [{
+      id: 'a', text: 'η=0,7', fontSize: 10,
+      anchorX: 200, anchorY: 150, manual: false, showLeader: true,
+    }]
+    // Вертикальная линия справа перекрывает правую полку — выбираем левую сторону.
+    const avoidRight = [{
+      id: 'line',
+      segments: [{ a: { x: 230, y: 0 }, b: { x: 230, y: 300 } }],
+    }]
+    const leftResult = layoutLabels({
+      items,
+      bounds: { left: 0, top: 0, right: 500, bottom: 320 },
+      avoidLines: avoidRight,
+      gap: 4,
+    })[0]
+    const leftCenter = leftResult.geometry.box.x + leftResult.geometry.box.width / 2
+    expect(leftCenter).toBeLessThan(200)
+    expect(leftResult.geometry.shelf.x2).toBeLessThan(230)
+
+    // Линия слева пересекает левый лидер — выбираем правую сторону.
+    const avoidLeft = [{
+      id: 'line',
+      segments: [{ a: { x: 195, y: 0 }, b: { x: 195, y: 300 } }],
+    }]
+    const rightResult = layoutLabels({
+      items,
+      bounds: { left: 0, top: 0, right: 500, bottom: 320 },
+      avoidLines: avoidLeft,
+      gap: 4,
+    })[0]
+    const rightCenter = rightResult.geometry.box.x + rightResult.geometry.box.width / 2
+    expect(rightCenter).toBeGreaterThan(200)
+    expect(rightResult.geometry.leader.x2).toBeGreaterThan(195)
+  })
+
+  it('предпочитает выносить подпись наружу от пучка, если это не длиннее', () => {
+    const items = [
+      {
+        id: 'left', text: 'η=0,61', fontSize: 10,
+        anchorX: 100, anchorY: 150, manual: false, showLeader: true,
+      },
+      {
+        id: 'right', text: 'η=0,72', fontSize: 10,
+        anchorX: 300, anchorY: 150, manual: false, showLeader: true,
+      },
+    ]
+    const result = layoutLabels({ items, bounds, gap: 4 })
+    const left = result.find(r => r.id === 'left')
+    const right = result.find(r => r.id === 'right')
+    const leftCenterX = left.geometry.box.x + left.geometry.box.width / 2
+    const rightCenterX = right.geometry.box.x + right.geometry.box.width / 2
+    expect(leftCenterX).toBeLessThan(left.anchorX)
+    expect(rightCenterX).toBeGreaterThan(right.anchorX)
+  })
+
+  it('не выстраивает плотный пучок подписей в одну линию', () => {
+    const items = Array.from({ length: 8 }, (_, i) => ({
+      id: `l${i}`,
+      text: `η=0,6${i}`,
+      fontSize: 10,
+      anchorX: 100 + i * 8,
+      anchorY: 100 + (i % 2) * 4,
+      manual: false,
+      showLeader: true,
+    }))
+    const result = layoutLabels({
+      items,
+      bounds: { left: 0, top: 0, right: 500, bottom: 320 },
+      gap: 4,
+    })
+    const centersY = result.map(r => r.geometry.box.y + r.geometry.box.height / 2)
+    const rows = new Set(centersY.map(y => Math.round(y / 4)))
+    expect(rows.size).toBeGreaterThanOrEqual(3)
+    const centersX = result.map(r => r.geometry.box.x + r.geometry.box.width / 2)
+    const cols = new Set(centersX.map(x => Math.round(x / 6)))
+    expect(cols.size).toBeGreaterThanOrEqual(3)
+  })
+
+  it('не ставит якорь внутрь собственной подписи или чужой', () => {
+    const items = [
+      {
+        id: 'fixed', text: 'ручная', fontSize: 10,
+        anchorX: 100, anchorY: 120, labelX: 120, labelY: 100,
+        manual: true, showLeader: true,
+      },
+      {
+        id: 'auto', text: 'авто', fontSize: 10,
+        anchorX: 150, anchorY: 100,
+        anchorCandidates: [
+          { x: 140, y: 92 },
+          { x: 300, y: 200 },
+        ],
+        manual: false, showLeader: true,
+      },
+    ]
+    const result = layoutLabels({ items, bounds, gap: 4 })
+    const fixed = result.find(r => r.id === 'fixed')
+    const auto = result.find(r => r.id === 'auto')
+    // Кандидат 140,92 попадает в ручную подпись — выбирается свободный.
+    expect(auto.anchorX).toBe(300)
+    expect(auto.anchorY).toBe(200)
+    expect(overlapCheck(fixed.geometry.box, auto.geometry.box)).toBe(false)
+  })
+
+  it('использует переданный замер текста', () => {
+    const short = layoutLabels({
+      items: [{ id: 'a', text: 'η=0,7', fontSize: 10, anchorX: 100, anchorY: 100, manual: false, showLeader: true }],
+      bounds,
+      measureText: () => 20,
+    })[0]
+    const wide = layoutLabels({
+      items: [{ id: 'a', text: 'η=0,7', fontSize: 10, anchorX: 100, anchorY: 100, manual: false, showLeader: true }],
+      bounds,
+      measureText: () => 120,
+    })[0]
+    expect(short.geometry.boxW).toBeLessThan(wide.geometry.boxW)
+  })
+})

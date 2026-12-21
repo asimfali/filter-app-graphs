@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, fireEvent } from '@testing-library/react'
 import FanChartEditor from '../FanChartEditor'
 import { normalizeAxes, normalizeLayerSettings } from '../../../pages/fanchart/chartConfig'
+import { prepareSvgClone } from '../../../pages/fanchart/exportChart'
 
 const axes = normalizeAxes({
   primary_x: 'x', primary_y: 'y',
@@ -154,6 +155,7 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(Number.isFinite(patch.label.x)).toBe(true)
     expect(Number.isFinite(patch.label.y)).toBe(true)
     expect(Number.isFinite(patch.anchor.x)).toBe(true)
+    expect(patch.manual).toBe(true)
   })
 
   it('точку привязки метки кривой можно перетаскивать отдельно от подписи', () => {
@@ -173,6 +175,10 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(patch.anchor).toBeTruthy()
     expect(patch.label).toBeTruthy()
     expect(patch.anchor.x).not.toBeCloseTo(patch.label.x, 1)
+    expect(patch.manual).toBe(true)
+    // Якорь скользит по кривой и не уезжает на её конец.
+    expect(patch.anchor.x).toBeGreaterThan(2)
+    expect(patch.anchor.x).toBeLessThan(8)
   })
 
   it('сохранённая позиция метки кривой применяется и не рисуется как выноска', () => {
@@ -441,6 +447,7 @@ describe('FanChartEditor — выноски', () => {
     const [id, patch] = onUpdateAnnotation.mock.calls[0]
     expect(id).toBe('a1')
     expect(patch.label.x).not.toBe(4)
+    expect(patch.manual).toBe(true)
   })
 
   it('выноску можно перетаскивать и в режиме просмотра', () => {
@@ -485,8 +492,137 @@ describe('FanChartEditor — выноски', () => {
     const [id, patch] = onUpdateAnnotation.mock.calls.at(-1)
     expect(id).toBe('a1')
     expect(patch.point_index).toBeNull()
+    expect(patch.manual).toBe(true)
     expect(patch.anchor).toBeTruthy()
-    expect(patch.anchor.x).not.toBe(2)
+    expect(patch.anchor.x).toBeGreaterThan(2)
+    expect(patch.anchor.x).toBeLessThan(8)
+    expect(patch.anchor.y).toBeGreaterThan(10)
+    expect(patch.anchor.y).toBeLessThan(60)
+  })
+
+  it('автометка кривой рисуется с полкой выноски', () => {
+    const { container } = setup()
+    const labelGroup = [...container.querySelectorAll('[data-chart-labels] > g')]
+      .find(g => g.textContent.includes('n=100'))
+    expect(labelGroup.querySelector('[data-leader="true"]')).toBeTruthy()
+    expect(labelGroup.querySelector('[data-leader-shelf="true"]')).toBeTruthy()
+  })
+
+  it('без нового запроса автораскладка не запускается сама', () => {
+    const onLayoutApply = vi.fn()
+    setup({
+      layoutRequest: { id: null, scope: 'all', includeManual: false },
+      onLayoutApply,
+    })
+    expect(onLayoutApply).not.toHaveBeenCalled()
+  })
+
+  it('запрос автораскладки отдаёт позиции подписей и не двигает ручные', () => {
+    const onLayoutApply = vi.fn()
+    const annotations = [
+      {
+        id: 'autoAnn', text: 'Авто', curve_id: 'p1', point_index: 0,
+        anchor: { x: 2, y: 10 }, label: { x: 4, y: 20 },
+        color: '#111827', font_size: 11, show_leader: true,
+        layer_type: 'PRESSURE', manual: false,
+      },
+      {
+        id: 'manualAnn', text: 'Ручная', curve_id: 'p1', point_index: 0,
+        anchor: { x: 2, y: 10 }, label: { x: 6, y: 30 },
+        color: '#111827', font_size: 11, show_leader: true,
+        layer_type: 'PRESSURE', manual: true,
+      },
+    ]
+    setup({
+      annotations,
+      layoutRequest: { id: 1, scope: 'all', includeManual: false },
+      onLayoutApply,
+    })
+    expect(onLayoutApply).toHaveBeenCalledTimes(1)
+    const placements = onLayoutApply.mock.calls[0][0]
+    expect(placements.some(p => p.kind === 'annotation' && p.id === 'autoAnn')).toBe(true)
+    expect(placements.some(p => p.kind === 'annotation' && p.id === 'manualAnn')).toBe(false)
+    expect(placements.filter(p => p.kind === 'curve').map(p => p.curveId))
+      .toEqual(expect.arrayContaining(['p1', 'e1']))
+    for (const p of placements) {
+      expect(Number.isFinite(p.label.x)).toBe(true)
+      expect(Number.isFinite(p.label.y)).toBe(true)
+      expect(p.anchor).toBeTruthy()
+      expect(Number.isFinite(p.anchor.x)).toBe(true)
+      expect(Number.isFinite(p.anchor.y)).toBe(true)
+    }
+    const p1Placement = placements.find(p => p.kind === 'curve' && p.curveId === 'p1')
+    expect(p1Placement.anchor.x).toBeGreaterThan(2)
+    expect(p1Placement.anchor.x).toBeLessThan(8)
+    expect(p1Placement.anchor.y).toBeGreaterThan(10)
+    expect(p1Placement.anchor.y).toBeLessThan(60)
+    const autoAnnPlacement = placements.find(
+      p => p.kind === 'annotation' && p.id === 'autoAnn',
+    )
+    expect(autoAnnPlacement.anchor).toBeTruthy()
+    expect(autoAnnPlacement.anchor).not.toEqual({ x: 2, y: 10 })
+    expect(autoAnnPlacement.anchor).not.toEqual({ x: 8, y: 60 })
+  })
+
+  it('полка выноски и метки кривой сохраняются при экспорте SVG', () => {
+    const { container } = setup({
+      annotations: [{
+        id: 'a1', text: 'Выноска A1', curve_id: 'p1', point_index: 0,
+        anchor: { x: 2, y: 10 }, label: { x: 4, y: 20 },
+        color: '#111827', font_size: 11, show_leader: true, layer_type: 'PRESSURE',
+      }],
+      onUpdateAnnotation: vi.fn(),
+    })
+    const { clone } = prepareSvgClone(container.querySelector('svg'))
+    expect(clone.querySelector('[data-annotation-id="a1"] [data-leader-shelf="true"]')).toBeTruthy()
+    expect(clone.querySelectorAll('[data-chart-labels] [data-leader-shelf="true"]').length)
+      .toBeGreaterThan(0)
+    expect(clone.querySelector('[data-curve-label-hit]')).toBeNull()
+    expect(clone.querySelector('[data-annotation-hit]')).toBeNull()
+  })
+
+  it('фильтр «активный слой» раскладывает только метки активного слоя', () => {
+    const onLayoutApply = vi.fn()
+    setup({
+      activeLayer: 'EFFICIENCY',
+      layoutRequest: { id: 1, scope: 'active', includeManual: false },
+      onLayoutApply,
+    })
+    expect(onLayoutApply).toHaveBeenCalledTimes(1)
+    const placements = onLayoutApply.mock.calls[0][0]
+    expect(placements.filter(p => p.kind === 'curve').map(p => p.curveId)).toEqual(['e1'])
+  })
+
+  it('толщина линий выноски берётся из настроек слоя', () => {
+    const layerSettings = normalizeLayerSettings({
+      layers: {
+        PRESSURE: { label_line_width: 2.5 },
+        EFFICIENCY: { label_line_width: 1.2 },
+      },
+    })
+    const { container } = setup({
+      layerSettings,
+      annotations: [{
+        id: 'a1', text: 'Выноска A1', curve_id: 'p1', point_index: 0,
+        anchor: { x: 2, y: 10 }, label: { x: 4, y: 20 },
+        color: '#111827', font_size: 11, show_leader: true, layer_type: 'PRESSURE',
+      }],
+      onUpdateAnnotation: vi.fn(),
+    })
+    const annLeader = container.querySelector(
+      '[data-annotation-id="a1"] [data-leader="true"]',
+    )
+    expect(annLeader.getAttribute('stroke-width')).toBe('2.5')
+    const pressureLabel = [...container.querySelectorAll('[data-chart-labels] > g')]
+      .find(g => g.textContent.includes('n=100'))
+    expect(pressureLabel.querySelector('[data-leader="true"]').getAttribute('stroke-width'))
+      .toBe('2.5')
+    expect(pressureLabel.querySelector('[data-leader-shelf="true"]').getAttribute('stroke-width'))
+      .toBe('2.5')
+    const efficiencyLabel = [...container.querySelectorAll('[data-chart-labels] > g')]
+      .find(g => g.textContent.includes('η=0.7'))
+    expect(efficiencyLabel.querySelector('[data-leader="true"]').getAttribute('stroke-width'))
+      .toBe('1.2')
   })
 
   it('оформляет выноску как подпись на белой подложке вне clipPath сетки', () => {
@@ -501,7 +637,9 @@ describe('FanChartEditor — выноски', () => {
     })
     const g = container.querySelector('[data-annotation-id="a1"]')
     expect(g.closest('[clip-path]')).toBeNull()
-    expect(g.querySelectorAll('line')).toHaveLength(1)
+    expect(g.querySelectorAll('line')).toHaveLength(2)
+    expect(g.querySelector('[data-leader="true"]')).toBeTruthy()
+    expect(g.querySelector('[data-leader-shelf="true"]')).toBeTruthy()
     const whiteRect = [...g.querySelectorAll('rect')].find(el => el.getAttribute('fill') === 'white')
     expect(whiteRect).toBeTruthy()
     expect(whiteRect.getAttribute('class') || '').not.toContain('dark:fill-neutral-900')
