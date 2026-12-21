@@ -200,6 +200,33 @@ describe('labelLayout — автоматическая раскладка', () =
     expect(rightResult.geometry.leader.x2).toBeGreaterThan(195)
   })
 
+  it('контекстно направляет выноску: верхние подписи вверх, нижние — вниз', () => {
+    const items = [
+      {
+        id: 'top', text: 'η=0,72', fontSize: 10,
+        anchorX: 200, anchorY: 50, manual: false, showLeader: true,
+      },
+      {
+        id: 'bottom', text: 'n=1350', fontSize: 10,
+        anchorX: 200, anchorY: 280, manual: false, showLeader: true,
+      },
+    ]
+    const result = layoutLabels({
+      items,
+      bounds: { left: 0, top: 0, right: 500, bottom: 320 },
+      gap: 4,
+    })
+    const top = result.find(r => r.id === 'top')
+    const bottom = result.find(r => r.id === 'bottom')
+    const topCenterY = top.geometry.box.y + top.geometry.box.height / 2
+    const bottomCenterY = bottom.geometry.box.y + bottom.geometry.box.height / 2
+    expect(topCenterY).toBeLessThan(top.anchorY)
+    expect(bottomCenterY).toBeGreaterThan(bottom.anchorY)
+    expect(bottom.geometry.leader.y2).toBeGreaterThan(bottom.anchorY)
+    expect(Math.abs(bottom.geometry.leader.x2 - bottom.geometry.leader.x1))
+      .toBeCloseTo(Math.abs(bottom.geometry.leader.y2 - bottom.geometry.leader.y1), 5)
+  })
+
   it('предпочитает выносить подпись наружу от пучка, если это не длиннее', () => {
     const items = [
       {

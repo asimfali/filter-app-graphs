@@ -4,6 +4,8 @@ import useFanChartData from './useFanChartData'
 import useCombinedFanChart from './useCombinedFanChart'
 import FanChartEditorPanel from './FanChartEditorPanel'
 import CombinedTab from './CombinedTab'
+import ConfirmModal from '../../components/common/ConfirmModal'
+import UnsavedChangesModal from '../../components/fanchart/UnsavedChangesModal'
 
 export default function FanChartPage() {
   const [activeTab, setActiveTab] = useState('editor')
@@ -56,7 +58,18 @@ export default function FanChartPage() {
 
       <div className="flex gap-1 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-lg w-fit">
         {[['editor', 'Редактор'], ['combined', 'Все графики']].map(([tab, label]) => (
-          <button key={tab} onClick={() => setActiveTab(tab)}
+          <button key={tab}
+            onClick={() => {
+              if (tab === activeTab) return
+              if (activeTab === 'editor') {
+                editor.requestDirtyGuard(
+                  () => setActiveTab(tab),
+                  'Сохранить изменения перед выходом из редактора?',
+                )
+              } else {
+                setActiveTab(tab)
+              }
+            }}
             className={`px-4 py-1.5 rounded text-sm transition-colors
             ${activeTab === tab
                 ? 'bg-white dark:bg-neutral-900 text-gray-900 dark:text-white shadow-sm font-medium'
@@ -77,6 +90,55 @@ export default function FanChartPage() {
 
       {activeTab === 'editor' && (
         <FanChartEditorPanel editor={editor} />
+      )}
+
+      {editor.chartData !== null && editor.selectedChart
+        && !editor.pendingDirtyAction && (
+        <div className="fixed bottom-5 right-5 z-40 flex items-center gap-2">
+          {editor.isDirty && (
+            <span className="text-[11px] px-2 py-1 rounded-lg shadow border
+              border-amber-300 bg-amber-50 text-amber-800
+              dark:border-amber-700 dark:bg-amber-950/80 dark:text-amber-300">
+              Есть несохранённые изменения
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => editor.setShowSaveConfirm(true)}
+            disabled={editor.saving}
+            title="Сохранить график"
+            className={`text-sm px-5 py-2.5 rounded-xl shadow-lg transition-colors disabled:opacity-50
+              ${editor.saveStatus === 'ok'
+                ? 'bg-emerald-600 text-white'
+                : editor.saveStatus === 'error'
+                  ? 'bg-red-600 text-white'
+                  : 'bg-blue-600 hover:bg-blue-700 text-white'}`}
+          >
+            {editor.saving ? 'Сохранение...' : editor.saveStatus === 'ok' ? '✓ Сохранено' : 'Сохранить'}
+          </button>
+        </div>
+      )}
+
+      {editor.showSaveConfirm && (
+        <ConfirmModal
+          message="Сохранить изменения графика? Это перезапишет все кривые и точки. А также подписи"
+          danger={false}
+          onConfirm={() => {
+            editor.setShowSaveConfirm(false)
+            editor.handleSave()
+          }}
+          onCancel={() => editor.setShowSaveConfirm(false)}
+        />
+      )}
+
+      {editor.pendingDirtyAction && (
+        <UnsavedChangesModal
+          message={editor.pendingDirtyAction.message}
+          saving={editor.saving}
+          onSave={editor.confirmDirtySave}
+          onLeave={editor.leaveDirtyAction}
+          onCancel={editor.cancelDirtyAction}
+        />
       )}
     </div>
   )

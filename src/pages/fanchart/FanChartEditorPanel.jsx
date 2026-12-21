@@ -540,21 +540,6 @@ export default function FanChartEditorPanel({ editor }) {
                       + Кривая
                     </button>
                   )}
-                  {editor.mode === 'edit' && (
-                    <button
-                      onClick={() => editor.setShowSaveConfirm(true)}
-                      disabled={editor.saving}
-                      className={`text-xs px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50
-      ${editor.saveStatus === 'ok'
-                          ? 'bg-emerald-600 text-white'
-                          : editor.saveStatus === 'error'
-                            ? 'bg-red-600 text-white'
-                            : 'bg-blue-600 hover:bg-blue-700 text-white'
-                        }`}
-                    >
-                      {editor.saving ? 'Сохранение...' : editor.saveStatus === 'ok' ? '✓ Сохранено' : 'Сохранить'}
-                    </button>
-                  )}
                   {editor.selectedChart?.id
                     && !String(editor.selectedChart.id).startsWith('new_') && (
                     <button
@@ -638,7 +623,17 @@ export default function FanChartEditorPanel({ editor }) {
                   )}
                   <div className="flex gap-1 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-lg">
                     {['view', 'edit'].map(m => (
-                      <button key={m} onClick={() => editor.setMode(m)}
+                      <button key={m}
+                        onClick={() => {
+                          if (editor.mode === 'edit' && m !== 'edit') {
+                            editor.requestDirtyGuard(
+                              () => editor.setMode(m),
+                              'Сохранить изменения перед выходом из редактора?',
+                            )
+                          } else {
+                            editor.setMode(m)
+                          }
+                        }}
                         className={`px-3 py-1 rounded text-xs transition-colors
                     ${editor.mode === m
                             ? 'bg-white dark:bg-neutral-900 text-gray-900 dark:text-white shadow-sm font-medium'
@@ -735,17 +730,6 @@ export default function FanChartEditorPanel({ editor }) {
                 />
               </div>
 
-              {editor.showSaveConfirm && (
-                <ConfirmModal
-                  message="Сохранить изменения графика? Это перезапишет все кривые и точки. А также подписи"
-                  danger={false}
-                  onConfirm={() => {
-                    editor.setShowSaveConfirm(false)
-                    editor.handleSave()
-                  }}
-                  onCancel={() => editor.setShowSaveConfirm(false)}
-                />
-              )}
               {showLayoutAllConfirm && (
                 <ConfirmModal
                   message="Разложить все подписи заново? Позиции, закреплённые вручную, будут перезаписаны."

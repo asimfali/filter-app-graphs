@@ -380,6 +380,27 @@ describe('FanChartPage — пустой график и легенда', () => {
         expect(await screen.findByText('График пустой — добавьте первую кривую')).toBeInTheDocument();
     });
 
+    it('при выходе из редактора с несохранёнными изменениями показывает модалку с «Сохранить» и «Оставить»', async () => {
+        const user = userEvent.setup();
+        await search(user, [listItemWithCurves]);
+        await user.click(screen.getByText(/D = 1 D/));
+        await screen.findByTestId('fan-chart-editor-stub');
+        // Кнопка сохранения доступна и в режиме просмотра (не только в редакторе).
+        expect(screen.getByText('Сохранить')).toBeInTheDocument();
+
+        await user.click(screen.getByText('+ Выноска'));
+        expect(await screen.findByText('Есть несохранённые изменения')).toBeInTheDocument();
+
+        await user.click(screen.getByText('Все графики'));
+        expect(await screen.findByText(/Сохранить изменения перед выходом из редактора/))
+            .toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Оставить' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Сохранить' })).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Оставить' }));
+        expect(await screen.findByPlaceholderText(/Серия, напр/)).toBeInTheDocument();
+    });
+
     it('легенда группирует кривые по типу', async () => {
         const user = userEvent.setup();
         await search(user, [{
