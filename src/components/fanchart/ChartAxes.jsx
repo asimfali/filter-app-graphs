@@ -54,6 +54,9 @@ export default function ChartAxes({
       ? yBase - tickTextOffsetY - axisLabelFontSize - 2
       : yBase + tickTextOffsetY + axisLabelFontSize + 2
     const stroke = axis.color || '#9ca3af'
+    const tempText = axis.temperature != null && Number.isFinite(Number(axis.temperature))
+      ? `t=${formatTick(Number(axis.temperature))}°C`
+      : null
 
     elements.push(
       <g key={`x-${axis.id}`}>
@@ -89,6 +92,18 @@ export default function ChartAxes({
         >
           {axis.label}
         </text>
+        {tempText && (
+          <text
+            x={0}
+            y={yBase + dir * (tickTextOffsetY + axisTickFontSize + 2)}
+            textAnchor="start"
+            fontSize={axisTickFontSize}
+            fill={axis.color || '#6b7280'}
+            className="font-gost"
+          >
+            {tempText}
+          </text>
+        )}
       </g>,
     )
   }
@@ -108,6 +123,9 @@ export default function ChartAxes({
     const topTick = ticks.length ? ticks[ticks.length - 1] : null
     const labelX = xBase + dir * (tickTextOffsetX + Math.ceil(axisLabelFontSize * 0.5))
     const labelY = -arrowLen
+    const tempText = axis.temperature != null && Number.isFinite(Number(axis.temperature))
+      ? `t=${formatTick(Number(axis.temperature))}°C`
+      : null
 
     elements.push(
       <g key={`y-${axis.id}`}>
@@ -149,6 +167,19 @@ export default function ChartAxes({
         >
           {axis.label}
         </text>
+        {tempText && (
+          <text
+            x={xBase + dir * (tickTextOffsetX + axisLabelFontSize + 8)}
+            y={innerH - 2}
+            textAnchor={isRight ? 'end' : 'start'}
+            fontSize={axisTickFontSize}
+            fill={axis.color || '#6b7280'}
+            transform={`rotate(${isRight ? 90 : -90} ${xBase + dir * (tickTextOffsetX + axisLabelFontSize + 8)} ${innerH - 2})`}
+            className="font-gost"
+          >
+            {tempText}
+          </text>
+        )}
       </g>,
     )
   }

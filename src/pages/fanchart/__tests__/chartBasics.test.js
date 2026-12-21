@@ -330,3 +330,92 @@ describe('chartMath — шкалы, zoom, калибровка', () => {
     expect(anchor.layerType).toBe('PRESSURE')
   })
 })
+
+describe('chartMath — производные оси', () => {
+  const k = 293.15 / 673.15
+  const axes = normalizeAxes({
+    primary_x: 'x', primary_y: 'y',
+    items: [
+      { id: 'x', orientation: 'bottom', scale_type: 'log', min: 1, max: 10 },
+      { id: 'y', orientation: 'left', scale_type: 'log', min: 100, max: 5000, temperature: 20 },
+      {
+        id: 'y_t40', orientation: 'left', label: 'Pv, 400°C', scale_type: 'linear', min: 1, max: 2,
+        temperature: 400,
+        derived: { base_axis: 'y', formula: 'x * (273.15 + t0) / (273.15 + t)' },
+      },
+      {
+        id: 'x_pdv', orientation: 'bottom', label: 'Pдв', scale_type: 'linear', min: 1, max: 2,
+        temperature: 20,
+        derived: { base_axis: 'x', formula: 'x^2' },
+      },
+    ],
+    layer_axes: { PRESSURE: { x_axis: 'x_pdv', y_axis: 'y_t40' } },
+  })
+
+  it('нормализация считает границы и шкалу, слои остаются на независимых осях', () => {
+    const yDerived = axes.items.find(a => a.id === 'y_t40')
+    expect(yDerived.scale_type).toBe('log')
+    expect(yDerived.min).toBeCloseTo(100 * k, 5)
+    expect(yDerived.max).toBeCloseTo(5000 * k, 5)
+    const xDerived = axes.items.find(a => a.id === 'x_pdv')
+    expect(xDerived.min).toBeCloseTo(1)
+    expect(xDerived.max).toBeCloseTo(100)
+    expect(axes.layer_axes.PRESSURE).toEqual({ x_axis: 'x', y_axis: 'y' })
+    expect(axes.items.find(a => a.id === 'y').temperature).toBe(20)
+    expect(yDerived.temperature).toBe(400)
+  })
+
+  it('сохраняет температуру у обычной оси и переносит старое params.t', () => {
+    const normalized = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10, temperature: 20 },
+        { id: 'y', orientation: 'left', scale_type: 'log', min: 100, max: 5000 },
+        {
+          id: 'y2', orientation: 'left', scale_type: 'log', min: 1, max: 2,
+          derived: { base_axis: 'y', formula: 'x * (273.15 + 20) / (273.15 + t)', params: { t: 400 } },
+        },
+      ],
+    })
+    expect(normalized.items.find(a => a.id === 'x').temperature).toBe(20)
+    expect(normalized.items.find(a => a.id === 'y').temperature).toBeNull()
+    const y2 = normalized.items.find(a => a.id === 'y2')
+    expect(y2.temperature).toBe(400)
+    expect(y2.derived.params).toBeUndefined()
+  })
+
+  it('у первичной оси пересчёт не сохраняется', () => {
+    const cleaned = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10 },
+        {
+          id: 'y', orientation: 'left', scale_type: 'log', min: 1, max: 100,
+          derived: { base_axis: 'y', formula: 'x^2' },
+        },
+      ],
+    })
+    expect(cleaned.items.find(a => a.id === 'y').derived).toBeUndefined()
+  })
+
+  it('пиксели производной оси совпадают с базовой, а тики круглые в своих единицах', () => {
+    const v = createViewScales(axes, 200, 100, { k: 1, x0: 0, y0: 0 })
+    const baseValue = 1000
+    const derivedValue = baseValue * k
+    expect(v.scales.y_t40(derivedValue)).toBeCloseTo(v.scales.y(baseValue), 5)
+    expect(v.scales.y_t40.invert(v.scales.y(baseValue))).toBeCloseTo(derivedValue, 5)
+    expect(v.domains.y_t40[0]).toBeCloseTo(100 * k, 5)
+    expect(v.domains.y_t40[1]).toBeCloseTo(5000 * k, 5)
+    expect(v.scales.x_pdv(4)).toBeCloseTo(v.scales.x(2), 5)
+    expect(v.scales.x_pdv.invert(v.scales.x(3))).toBeCloseTo(9, 5)
+  })
+
+  it('zoom/pan пересчитывает видимый домен производной оси', () => {
+    const zoomed = zoomAtPoint({ k: 1, x0: 0, y0: 0 }, 200, 100, 100, 50, 2)
+    const v = createViewScales(axes, 200, 100, zoomed)
+    expect(v.domains.y_t40[0]).toBeCloseTo(v.domains.y[0] * k, 5)
+    expect(v.domains.y_t40[1]).toBeCloseTo(v.domains.y[1] * k, 5)
+    expect(v.domains.x_pdv[0]).toBeCloseTo(v.domains.x[0] ** 2, 5)
+    expect(v.domains.x_pdv[1]).toBeCloseTo(v.domains.x[1] ** 2, 5)
+  })
+})

@@ -429,6 +429,15 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(yAxis.scale_type).toBe('linear')
   })
 
+  it('подставляет температуру графика в первичные оси, если у осей она не задана', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    const xAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_x)
+    const yAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_y)
+    expect(xAxis.temperature).toBe(20)
+    expect(yAxis.temperature).toBe(20)
+  })
+
   it('калибровка на графике с кривыми не затирает границы осей и сохраняет кривые в домене', async () => {
     const { result } = renderHook(() => useFanChartData())
     await act(async () => { await result.current.handleSelectChart(chart1) })

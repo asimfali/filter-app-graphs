@@ -303,6 +303,26 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(text).toContain('2н')
     expect(text).toContain('2к')
   })
+
+  it('рисует производную ось с круглыми тиками в её единицах', () => {
+    const derivedAxes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', label: 'Q', scale_type: 'linear', min: 0, max: 10, temperature: 20 },
+        { id: 'y', orientation: 'left', label: 'Pv', scale_type: 'log', min: 1, max: 100, temperature: 20 },
+        {
+          id: 'y2', orientation: 'left', label: 'Pv²', scale_type: 'log', min: 1, max: 100,
+          temperature: 400,
+          derived: { base_axis: 'y', formula: 'x^2' },
+        },
+      ],
+    })
+    const { container } = setup({ axes: derivedAxes, curves: [] })
+    expect(container.textContent).toContain('Pv²')
+    expect(container.textContent).toContain('5000')
+    expect(container.textContent).toContain('t=20°C')
+    expect(container.textContent).toContain('t=400°C')
+  })
 })
 
 describe('FanChartEditor — привязка к сетке', () => {

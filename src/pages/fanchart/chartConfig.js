@@ -2,6 +2,8 @@
 // оси, слои, выноски, подложка и калибровка. Старые графики без этих полей
 // должны открываться как раньше — через значения по умолчанию.
 
+import { createDerivedTransform } from './axisTransform'
+
 export const CURVE_TYPE_ORDER = ['PRESSURE', 'EFFICIENCY', 'POWER', 'TIP_SPEED', 'NETWORK']
 
 export const LAYER_LABELS = {
@@ -273,11 +275,11 @@ export function defaultPrimaryAxes({
     items: [
       {
         id: 'x', orientation: 'bottom', position: 0, label: xLabel, unit: xUnit,
-        scale_type: sx, min: xMin, max: xMax, show_ticks: true,
+        scale_type: sx, min: xMin, max: xMax, show_ticks: true, temperature: null,
       },
       {
         id: 'y', orientation: 'left', position: 0, label: yLabel, unit: yUnit,
-        scale_type: sy, min: yMin, max: yMax, show_ticks: true,
+        scale_type: sy, min: yMin, max: yMax, show_ticks: true, temperature: null,
       },
     ],
     layer_axes: Object.fromEntries(CURVE_TYPE_ORDER.map(type => [type, { x_axis: 'x', y_axis: 'y' }])),
@@ -307,7 +309,22 @@ export function normalizeAxes(raw, fallback = {}) {
     const fallbackAxis = isX ? base.items[0] : base.items[1]
     const scaleType = normalizeScaleType(item.scale_type, fallbackAxis.scale_type)
     const [min, max] = normalizeDomain(item.min, item.max, scaleType, fallbackAxis.min, fallbackAxis.max)
-    items.push({
+    const derivedRaw = item.derived && typeof item.derived === 'object' ? item.derived : null
+    let derived = null
+    if (derivedRaw && typeof derivedRaw.formula === 'string' && derivedRaw.formula.trim()) {
+      derived = {
+        base_axis: typeof derivedRaw.base_axis === 'string' ? derivedRaw.base_axis : '',
+        formula: derivedRaw.formula.trim(),
+      }
+    }
+    const toNumberOrNull = (value) => {
+      if (value === null || value === undefined || value === '') return null
+      const n = Number(value)
+      return Number.isFinite(n) ? n : null
+    }
+    const temperature = toNumberOrNull(item.temperature)
+      ?? toNumberOrNull(derivedRaw?.params?.t)
+    const normalizedItem = {
       id,
       orientation,
       position: Number.isFinite(Number(item.position)) ? Number(item.position) : 0,
@@ -317,8 +334,11 @@ export function normalizeAxes(raw, fallback = {}) {
       min,
       max,
       show_ticks: item.show_ticks !== false,
+      temperature,
       color: typeof item.color === 'string' ? item.color : undefined,
-    })
+    }
+    if (derived) normalizedItem.derived = derived
+    items.push(normalizedItem)
   }
 
   // Гарантируем наличие базовых X и Y осей.
@@ -337,11 +357,32 @@ export function normalizeAxes(raw, fallback = {}) {
   }
   let primaryY = raw.primary_y
   if (!items.some(a => a.id === primaryY && Y_ORIENTATIONS.includes(a.orientation))) {
-    primaryY = items.find(a => Y_ORIENTATIONS.includes(a.orientation)).id
+    primaryY = items.find(a => a.orientation === 'left' || a.orientation === 'right').id
   }
 
-  const xIds = items.filter(a => X_ORIENTATIONS.includes(a.orientation)).map(a => a.id)
-  const yIds = items.filter(a => Y_ORIENTATIONS.includes(a.orientation)).map(a => a.id)
+  // Производная ось считается только от первичной оси того же направления;
+  // у первичной оси пересчёта быть не может.
+  for (const axis of items) {
+    if (!axis.derived) continue
+    const isX = X_ORIENTATIONS.includes(axis.orientation)
+    const baseId = isX ? primaryX : primaryY
+    const baseAxis = items.find(a => a.id === baseId)
+    if (axis.id === baseId || !baseAxis || baseAxis.derived) {
+      delete axis.derived
+      continue
+    }
+    axis.derived.base_axis = baseId
+    axis.scale_type = baseAxis.scale_type
+    const transform = createDerivedTransform(axis, baseAxis)
+    if (transform && !transform.error) {
+      axis.min = transform.min
+      axis.max = transform.max
+    }
+  }
+
+  // Слои привязываются только к независимым осям (производные — только шкалы).
+  const xIds = items.filter(a => X_ORIENTATIONS.includes(a.orientation) && !a.derived).map(a => a.id)
+  const yIds = items.filter(a => Y_ORIENTATIONS.includes(a.orientation) && !a.derived).map(a => a.id)
   const layerAxesRaw = raw.layer_axes && typeof raw.layer_axes === 'object' ? raw.layer_axes : {}
   const layer_axes = {}
   for (const type of CURVE_TYPE_ORDER) {

@@ -1,4 +1,5 @@
 import { scaleLog, scaleLinear } from '@visx/scale'
+import { createDerivedTransform } from './axisTransform'
 
 const MIN_LOG_DOMAIN = 0.0001
 
@@ -53,9 +54,30 @@ export function buildScale(scaleType, domain, range, { clamp = true } = {}) {
 
 export function createBaseScales(axes, innerW, innerH) {
   const scales = {}
-  for (const axis of axes?.items ?? []) {
+  const items = axes?.items ?? []
+  const derivedAxes = []
+  for (const axis of items) {
+    if (axis.derived) {
+      derivedAxes.push(axis)
+      continue
+    }
     const range = isXAxis(axis) ? [0, innerW] : [innerH, 0]
     scales[axis.id] = buildScale(axis.scale_type, [axis.min, axis.max], range)
+  }
+  // Производная ось использует ту же физическую шкалу, что и первичная:
+  // пиксель значения v = baseScale(обратный_пересчёт(v)).
+  for (const axis of derivedAxes) {
+    const baseAxis = getAxisById(axes, axis.derived?.base_axis)
+    const baseScale = baseAxis ? scales[baseAxis.id] : null
+    const transform = baseScale ? createDerivedTransform(axis, baseAxis) : null
+    const range = isXAxis(axis) ? [0, innerW] : [innerH, 0]
+    if (baseScale && transform && !transform.error) {
+      const scale = value => baseScale(transform.inverse(value))
+      scale.invert = pixel => transform.evaluate(baseScale.invert(pixel))
+      scales[axis.id] = scale
+    } else {
+      scales[axis.id] = buildScale(axis.scale_type, [axis.min, axis.max], range)
+    }
   }
   return scales
 }
@@ -106,8 +128,14 @@ export function createViewScales(axes, innerW, innerH, view) {
   const h = innerH / v.k
   const scales = {}
   const domains = {}
+  const items = axes?.items ?? []
+  const derivedAxes = []
 
-  for (const axis of axes?.items ?? []) {
+  for (const axis of items) {
+    if (axis.derived) {
+      derivedAxes.push(axis)
+      continue
+    }
     const base = baseScales[axis.id]
     if (!base) continue
     if (isXAxis(axis)) {
@@ -120,6 +148,36 @@ export function createViewScales(axes, innerW, innerH, view) {
     } else {
       const topVal = base.invert(v.y0)
       const bottomVal = base.invert(v.y0 + h)
+      domains[axis.id] = [bottomVal, topVal]
+      scales[axis.id] = buildScale(axis.scale_type, [bottomVal, topVal], [innerH, 0], { clamp: false })
+    }
+  }
+
+  for (const axis of derivedAxes) {
+    const baseAxis = getAxisById(axes, axis.derived?.base_axis)
+    const baseVisible = baseAxis ? scales[baseAxis.id] : null
+    const baseDomain = baseAxis ? domains[baseAxis.id] : null
+    const transform = baseAxis ? createDerivedTransform(axis, baseAxis) : null
+    if (baseVisible && baseDomain && transform && !transform.error) {
+      const min = transform.evaluate(baseDomain[0])
+      const max = transform.evaluate(baseDomain[1])
+      domains[axis.id] = [min, max]
+      const scale = value => baseVisible(transform.inverse(value))
+      scale.invert = pixel => transform.evaluate(baseVisible.invert(pixel))
+      scales[axis.id] = scale
+      continue
+    }
+    // Некорректная производная ось ведёт себя как независимая.
+    const range = isXAxis(axis) ? [0, innerW] : [innerH, 0]
+    const fallback = buildScale(axis.scale_type, [axis.min, axis.max], range)
+    if (isXAxis(axis)) {
+      const min = fallback.invert(v.x0)
+      const max = fallback.invert(v.x0 + w)
+      domains[axis.id] = [min, max]
+      scales[axis.id] = buildScale(axis.scale_type, [min, max], [0, innerW], { clamp: false })
+    } else {
+      const topVal = fallback.invert(v.y0)
+      const bottomVal = fallback.invert(v.y0 + h)
       domains[axis.id] = [bottomVal, topVal]
       scales[axis.id] = buildScale(axis.scale_type, [bottomVal, topVal], [innerH, 0], { clamp: false })
     }
