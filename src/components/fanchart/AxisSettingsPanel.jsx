@@ -6,7 +6,8 @@ import {
   LAYER_LABELS,
   normalizeAxes,
 } from '../../pages/fanchart/chartConfig'
-import { getPrimaryAxes, isXAxis, isYAxis } from '../../pages/fanchart/chartMath'
+import { getPrimaryAxes, isXAxis, isYAxis, formatTick } from '../../pages/fanchart/chartMath'
+import { createDerivedTransform } from '../../pages/fanchart/axisTransform'
 import Field from './Field'
 import ExactNumberInput from '../common/ExactNumberInput'
 import { parseLocaleNumber } from '../../utils/localeNumber'
@@ -30,6 +31,7 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
 
   const primary = useMemo(() => getPrimaryAxes(resolvedAxesProp), [resolvedAxesProp])
   const [axesConfig, setAxesConfig] = useState(resolvedAxesProp)
+  const [axesError, setAxesError] = useState(null)
 
   const [form, setForm] = useState({
     xMin: String(chart.x_min ?? chart.xDomain?.[0] ?? 0.3),
@@ -95,6 +97,60 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
     }))
   }
 
+  const setAxisDerived = (id, enabled) => {
+    setAxesConfig(prev => ({
+      ...prev,
+      items: prev.items.map(a => {
+        if (a.id !== id) return a
+        if (!enabled) {
+          const baseAxis = prev.items.find(x => x.id === a.derived?.base_axis)
+          const transform = a.derived && baseAxis ? createDerivedTransform(a, baseAxis) : null
+          const rest = { ...a }
+          delete rest.derived
+          return transform && !transform.error
+            ? { ...rest, min: transform.min, max: transform.max }
+            : rest
+        }
+        const baseId = isXAxis(a) ? prev.primary_x : prev.primary_y
+        const baseAxis = prev.items.find(x => x.id === baseId)
+        return {
+          ...a,
+          scale_type: baseAxis?.scale_type ?? a.scale_type,
+          temperature: baseAxis?.temperature ?? a.temperature ?? null,
+          derived: {
+            base_axis: baseId,
+            formula: 'x',
+          },
+        }
+      }),
+    }))
+  }
+
+  const updateDerived = (id, patch) => {
+    setAxesConfig(prev => ({
+      ...prev,
+      items: prev.items.map(a => {
+        if (a.id !== id || !a.derived) return a
+        return {
+          ...a,
+          derived: { ...a.derived, ...patch },
+        }
+      }),
+    }))
+  }
+
+  const validateDerivedAxes = (nextAxes) => {
+    for (const axis of nextAxes.items) {
+      if (!axis.derived) continue
+      const baseAxis = nextAxes.items.find(a => a.id === axis.derived.base_axis)
+      const transform = createDerivedTransform(axis, baseAxis)
+      if (!transform || transform.error) {
+        return transform?.error || `Ошибка пересчёта оси «${axis.label || axis.id}»`
+      }
+    }
+    return null
+  }
+
   const removeAxis = (id) => {
     setAxesConfig(prev => {
       if (id === prev.primary_x || id === prev.primary_y) return prev
@@ -133,6 +189,7 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
         min: kind === 'x' ? primaryAxis?.min ?? 0.3 : primaryAxis?.min ?? 60,
         max: kind === 'x' ? primaryAxis?.max ?? 2 : primaryAxis?.max ?? 1000,
         show_ticks: true,
+        temperature: null,
       }
       return { ...prev, items: [...prev.items, newAxis] }
     })
@@ -233,7 +290,16 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
     const parsed = parseForm()
     if (!parsed) return
     const nextAxes = buildNextAxes(parsed)
-    if (!validateAxes(nextAxes)) return
+    const derivedError = validateDerivedAxes(nextAxes)
+    if (derivedError) {
+      setAxesError(derivedError)
+      return
+    }
+    if (!validateAxes(nextAxes)) {
+      setAxesError('Проверьте границы и шкалы осей')
+      return
+    }
+    setAxesError(null)
 
     onApply({
       x_min: parsed.xMin,
@@ -259,7 +325,16 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
     const parsed = parseForm()
     if (!parsed) return
     const nextAxes = buildNextAxes(parsed)
-    if (!validateAxes(nextAxes)) return
+    const derivedError = validateDerivedAxes(nextAxes)
+    if (derivedError) {
+      setAxesError(derivedError)
+      return
+    }
+    if (!validateAxes(nextAxes)) {
+      setAxesError('Проверьте границы и шкалы осей')
+      return
+    }
+    setAxesError(null)
 
     onApplyAll?.({
       x_min: parsed.xMin, x_max: parsed.xMax, y_min: parsed.yMin, y_max: parsed.yMax,
@@ -279,6 +354,8 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
 
   const xAxes = axesConfig.items.filter(isXAxis)
   const yAxes = axesConfig.items.filter(isYAxis)
+  const layerXAxes = xAxes.filter(a => !a.derived)
+  const layerYAxes = yAxes.filter(a => !a.derived)
 
   return (
     <div className="p-3 rounded-xl border border-gray-200 dark:border-gray-700
@@ -415,6 +492,7 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
           </button>
         )}
       </div>
+      {axesError && <div className="text-[11px] text-red-600">{axesError}</div>}
 
       {/* Толщина линий сетки и осей (точные значения) */}
       <div className="flex flex-wrap items-end gap-3">
@@ -512,6 +590,12 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
         <div className="space-y-2">
           {axesConfig.items.map(axis => {
             const isPrimary = axis.id === axesConfig.primary_x || axis.id === axesConfig.primary_y
+            const baseAxis = axis.derived
+              ? axesConfig.items.find(a => a.id === axis.derived.base_axis)
+              : null
+            const derivedPreview = axis.derived && baseAxis
+              ? createDerivedTransform({ ...axis, scale_type: baseAxis.scale_type }, baseAxis)
+              : null
             return (
               <div key={axis.id} className="flex flex-wrap items-end gap-2 p-2 rounded-lg bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700">
                 <div className="text-xs font-mono text-gray-400 w-20 truncate" title={axis.id}>
@@ -539,11 +623,26 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
                   />
                 </div>
                 <div className="space-y-1">
+                  <label className="text-[10px] text-gray-400">t, °C</label>
+                  <ExactNumberInput
+                    value={axis.temperature != null && Number.isFinite(Number(axis.temperature))
+                      ? Number(axis.temperature)
+                      : ''}
+                    allowEmpty
+                    step="any"
+                    data-axis-temperature={axis.id}
+                    onCommit={v => updateAxis(axis.id, { temperature: v })}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-16"
+                  />
+                </div>
+                <div className="space-y-1">
                   <label className="text-[10px] text-gray-400">Шкала</label>
                   <select
                     value={axis.scale_type}
                     onChange={e => updateAxis(axis.id, { scale_type: e.target.value })}
-                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5"
+                    disabled={Boolean(axis.derived)}
+                    title={axis.derived ? 'Шкала наследуется от основной оси' : undefined}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 disabled:opacity-50"
                   >
                     <option value="log">Лог</option>
                     <option value="linear">Линейная</option>
@@ -551,21 +650,33 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
                 </div>
                 <div className="space-y-1">
                   <label className="text-[10px] text-gray-400">Мин</label>
-                  <ExactNumberInput
-                    value={Number.isFinite(axis.min) ? axis.min : ''}
-                    step="any"
-                    onCommit={v => updateAxis(axis.id, { min: v })}
-                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
-                  />
+                  {axis.derived ? (
+                    <div className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-neutral-800 text-gray-500 px-2 py-1.5 w-20">
+                      {derivedPreview && !derivedPreview.error ? formatTick(derivedPreview.min) : '—'}
+                    </div>
+                  ) : (
+                    <ExactNumberInput
+                      value={Number.isFinite(axis.min) ? axis.min : ''}
+                      step="any"
+                      onCommit={v => updateAxis(axis.id, { min: v })}
+                      className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
+                    />
+                  )}
                 </div>
                 <div className="space-y-1">
                   <label className="text-[10px] text-gray-400">Макс</label>
-                  <ExactNumberInput
-                    value={Number.isFinite(axis.max) ? axis.max : ''}
-                    step="any"
-                    onCommit={v => updateAxis(axis.id, { max: v })}
-                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
-                  />
+                  {axis.derived ? (
+                    <div className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-neutral-800 text-gray-500 px-2 py-1.5 w-20">
+                      {derivedPreview && !derivedPreview.error ? formatTick(derivedPreview.max) : '—'}
+                    </div>
+                  ) : (
+                    <ExactNumberInput
+                      value={Number.isFinite(axis.max) ? axis.max : ''}
+                      step="any"
+                      onCommit={v => updateAxis(axis.id, { max: v })}
+                      className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
+                    />
+                  )}
                 </div>
                 <label className="flex items-center gap-1 text-[10px] text-gray-500 pb-1.5">
                   <input
@@ -576,6 +687,17 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
                   тики
                 </label>
                 {!isPrimary && (
+                  <label className="flex items-center gap-1 text-[10px] text-gray-500 pb-1.5"
+                    title="Пересчитывать подписи этой оси из основной оси по формуле">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(axis.derived)}
+                      onChange={e => setAxisDerived(axis.id, e.target.checked)}
+                    />
+                    пересчет
+                  </label>
+                )}
+                {!isPrimary && (
                   <button
                     onClick={() => removeAxis(axis.id)}
                     className="text-xs text-red-500 hover:text-red-700 pb-1.5 ml-auto"
@@ -584,9 +706,36 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
                     ✕
                   </button>
                 )}
+                {axis.derived && (
+                  <div className="w-full flex flex-wrap items-end gap-2 pt-1 border-t border-gray-100 dark:border-neutral-800">
+                    <div className="text-[10px] text-gray-400 pb-1.5">
+                      из основной оси: {baseAxis?.label || baseAxis?.id || '—'} · x — значение основной оси, t — температура этой оси, t0 — температура основной оси, °C
+                    </div>
+                    <div className="space-y-1 flex-1 min-w-48">
+                      <label className="text-[10px] text-gray-400">Формула y = f(x, t, t0)</label>
+                      <input
+                        value={axis.derived.formula ?? ''}
+                        onChange={e => updateDerived(axis.id, { formula: e.target.value })}
+                        placeholder="x * (273.15 + t0) / (273.15 + t)"
+                        className="w-full text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5"
+                      />
+                    </div>
+                    {derivedPreview?.error && (
+                      <div className="text-[10px] text-red-600 pb-1.5">{derivedPreview.error}</div>
+                    )}
+                  </div>
+                )}
               </div>
             )
           })}
+        </div>
+
+        <div className="flex justify-end">
+          <button onClick={handleApply}
+            className="text-xs bg-blue-600 hover:bg-blue-700 text-white
+              px-4 py-2 rounded-lg transition-colors">
+            Применить оси
+          </button>
         </div>
 
         {/* Привязка слоёв к осям */}
@@ -608,7 +757,7 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
                     className="text-[11px] rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-700 dark:text-gray-300 px-1 py-1"
                     title="Ось X слоя"
                   >
-                    {xAxes.map(a => <option key={a.id} value={a.id}>X: {axisLabel(a)}</option>)}
+                    {layerXAxes.map(a => <option key={a.id} value={a.id}>X: {axisLabel(a)}</option>)}
                   </select>
                   <select
                     value={pair.y_axis}
@@ -616,7 +765,7 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
                     className="text-[11px] rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-700 dark:text-gray-300 px-1 py-1"
                     title="Ось Y слоя"
                   >
-                    {yAxes.map(a => <option key={a.id} value={a.id}>Y: {axisLabel(a)}</option>)}
+                    {layerYAxes.map(a => <option key={a.id} value={a.id}>Y: {axisLabel(a)}</option>)}
                   </select>
                 </div>
               )

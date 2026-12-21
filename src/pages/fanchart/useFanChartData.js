@@ -436,6 +436,25 @@ export default function useFanChartData() {
         }),
       }
     }
+    // Температура графика по умолчанию подставляется в первичные оси,
+    // если в сохранённой конфигурации оси она ещё не задавалась.
+    const rawTemp = data.temperature
+    const chartTemp = rawTemp != null && rawTemp !== '' && Number.isFinite(Number(rawTemp))
+      ? Number(rawTemp)
+      : null
+    if (chartTemp != null) {
+      const rawItems = Array.isArray(data.axes?.items) ? data.axes.items : []
+      nextAxes = {
+        ...nextAxes,
+        items: nextAxes.items.map(axis => {
+          if (axis.temperature != null) return axis
+          if (axis.id !== nextAxes.primary_x && axis.id !== nextAxes.primary_y) return axis
+          const rawItem = rawItems.find(item => item?.id === axis.id)
+          if (rawItem && Object.prototype.hasOwnProperty.call(rawItem, 'temperature')) return axis
+          return { ...axis, temperature: chartTemp }
+        }),
+      }
+    }
     setAxesState(nextAxes)
     // Если пользователь уже настраивал слои, его глобальные настройки важнее
     // сохранённых в конкретном графике; иначе используем настройки графика.
@@ -1190,7 +1209,7 @@ export default function useFanChartData() {
       const hasCurves = Array.isArray(chartData) && chartData.length > 0
       if (hasCurves) return normalized
       const bounds = getCalibrationAxisValues(normalized)
-      const nextAxes = {
+      const nextAxes = normalizeAxes({
         ...axes,
         items: axes.items.map(axis => {
           if (axis.id === axes.primary_x) {
@@ -1209,7 +1228,7 @@ export default function useFanChartData() {
           }
           return axis
         }),
-      }
+      })
       setAxesState(nextAxes)
       setSelectedChart(prev => prev ? {
         ...prev,
