@@ -12,7 +12,13 @@ import {
   normalizeCalibration,
   normalizeLayerSettings,
 } from './chartConfig'
-import { clampToDomain, getCalibrationAxisValues, getLayerAxes, getPrimaryAxes } from './chartMath'
+import {
+  clampToDomain,
+  createBaseScales,
+  getCalibrationAxisValues,
+  getLayerAxes,
+  getPrimaryAxes,
+} from './chartMath'
 import { getGlobalLayerSettings, loadStoredLayerSettings, saveStoredLayerSettings } from './layerSettingsStorage'
 
 function cloneJson(value) {
@@ -33,6 +39,40 @@ function isTempId(id) {
 
 function tempId(prefix = 'curve_') {
   return `${prefix}${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+}
+
+// Начальный якорь новой выноски на кривой: внутренняя точка, не конец кривой,
+// иначе якорь перекрывает точку редактирования начала/конца.
+function pickInteriorCurveAnchor(curve, axes) {
+  const points = curve?.points || []
+  if (!points.length) return null
+  if (points.length === 1) return { x: points[0].x, y: points[0].y }
+  if (points.length >= 3) {
+    const idx = Math.max(
+      1,
+      Math.min(points.length - 2, Math.round((points.length - 1) * 0.7)),
+    )
+    const p = points[idx]
+    return { x: p.x, y: p.y }
+  }
+  // Для двух точек берём середину отрезка по осям слоя (в экранных долях).
+  const base = createBaseScales(axes, 1, 1)
+  const { xAxis, yAxis } = getLayerAxes(axes, curve.curve_type)
+  const xScale = base[xAxis?.id]
+  const yScale = base[yAxis?.id]
+  if (xScale && yScale) {
+    const fx = (xScale(points[0].x) + xScale(points[1].x)) / 2
+    const fy = (yScale(points[0].y) + yScale(points[1].y)) / 2
+    const x = xScale.invert(fx)
+    const y = yScale.invert(fy)
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      return { x: +x.toFixed(4), y: +y.toFixed(4) }
+    }
+  }
+  return {
+    x: (points[0].x + points[1].x) / 2,
+    y: (points[0].y + points[1].y) / 2,
+  }
 }
 
 // Запись графика для списка: без кривых и деталей редактора, чтобы при
@@ -550,7 +590,20 @@ export default function useFanChartData() {
 
   const updateAnnotation = (id, patch, opts = {}) => {
     if (opts.record !== false) recordHistory()
-    setAnnotationsState(prev => prev.map(a => (a.id === id ? { ...a, ...patch } : a)))
+    const touchesPosition = patch && ('label' in patch || 'anchor' in patch)
+    const markManual = opts.manual ?? (touchesPosition && !opts.auto)
+    setAnnotationsState(prev => prev.map(a => (
+      a.id === id
+        ? { ...a, ...patch, ...(markManual ? { manual: true } : {}) }
+        : a
+    )))
+  }
+
+  const setAnnotationManual = (id, manual, opts = {}) => {
+    if (opts.record !== false) recordHistory()
+    setAnnotationsState(prev => prev.map(a => (
+      a.id === id ? { ...a, manual: Boolean(manual) } : a
+    )))
   }
 
   const deleteAnnotation = (id) => {
@@ -561,12 +614,13 @@ export default function useFanChartData() {
   // Позиция автоматической метки кривой (drag&drop подписи на графике).
   // Храним отдельной служебной записью в annotations, чтобы она сохранялась
   // на бэкенде и переживала перезагрузку без изменения контракта API.
-  const updateCurveLabelPosition = (curveId, placement) => {
+  const updateCurveLabelPosition = (curveId, placement, opts = {}) => {
     setAnnotationsState(prev => {
       const idx = prev.findIndex(a => (
         a.kind === 'curve_label' && String(a.curve_id) === String(curveId)
       ))
       if (!placement) return prev.filter((_, i) => i !== idx)
+      const manual = opts.manual ?? placement.manual ?? true
       // Поддерживаем как { label, anchor }, так и просто { x, y }.
       const patch = (placement.label || placement.anchor)
         ? placement
@@ -576,7 +630,14 @@ export default function useFanChartData() {
       const label = patch.label ?? existing?.label ?? patch.anchor
       if (existing) {
         return prev.map((a, i) => (
-          i === idx ? { ...a, anchor: { ...anchor }, label: { ...label } } : a
+          i === idx
+            ? {
+              ...a,
+              anchor: anchor ? { ...anchor } : null,
+              label: { ...label },
+              manual: Boolean(manual),
+            }
+            : a
         ))
       }
       return [...prev, {
@@ -585,13 +646,70 @@ export default function useFanChartData() {
         text: '',
         curve_id: curveId,
         point_index: null,
-        anchor: { ...anchor },
+        anchor: anchor ? { ...anchor } : null,
         label: { ...label },
         color: '',
         font_size: 11,
-        show_leader: false,
+        show_leader: true,
         layer_type: null,
+        manual: Boolean(manual),
       }]
+    })
+  }
+
+  // Применяет результаты автораскладки ко всем подписям одной записью истории.
+  const applyLabelLayout = (placements) => {
+    if (!Array.isArray(placements) || !placements.length) return
+    recordHistory()
+    setAnnotationsState(prev => {
+      let next = [...prev]
+      for (const p of placements) {
+        if (!p || !p.label) continue
+        if (p.kind === 'annotation' && p.id != null) {
+          next = next.map(a => (
+            String(a.id) === String(p.id)
+              ? {
+                ...a,
+                label: { ...p.label },
+                ...(p.anchor ? { anchor: { ...p.anchor }, point_index: null } : {}),
+                manual: false,
+              }
+              : a
+          ))
+        } else if (p.kind === 'curve' && p.curveId != null) {
+          const idx = next.findIndex(a => (
+            a.kind === 'curve_label' && String(a.curve_id) === String(p.curveId)
+          ))
+          if (idx >= 0) {
+            next = next.map((a, i) => (
+              i === idx
+                ? {
+                  ...a,
+                  label: { ...p.label },
+                  ...(p.anchor ? { anchor: { ...p.anchor } } : {}),
+                  manual: false,
+                }
+                : a
+            ))
+          } else {
+            next.push({
+              id: tempId('curve_label_'),
+              kind: 'curve_label',
+              text: '',
+              curve_id: p.curveId,
+              point_index: null,
+              anchor: p.anchor ? { ...p.anchor } : null,
+              label: { ...p.label },
+              color: '',
+              font_size: 11,
+              show_leader: true,
+              layer_type: null,
+              manual: false,
+            })
+          }
+        }
+      }
+      return next
     })
   }
 
@@ -601,19 +719,36 @@ export default function useFanChartData() {
       ? (chartData || []).find(c => String(c.id) === String(preset.curve_id))
       : (chartData || []).find(c => String(c.id) === String(activeCurveId))
        ?? (chartData || []).find(c => c.curve_type === activeLayer)
-    let pointIndex = preset.point_index ?? null
-    if (curve && pointIndex == null && selectedPoint && String(selectedPoint.curveId) === String(curve.id)) {
+    let pointIndex = preset.point_index !== undefined ? preset.point_index : null
+    if (
+      curve && preset.point_index === undefined && pointIndex == null
+      && selectedPoint && String(selectedPoint.curveId) === String(curve.id)
+    ) {
       pointIndex = selectedPoint.pointIndex
     }
-    if (curve && pointIndex == null && curve.points?.length) {
-      pointIndex = curve.points.length - 1
+    // Концы кривой нельзя занимать якорем выноски: иначе точка
+    // редактирования начала/конца кривой перекрыта.
+    if (curve && pointIndex != null && curve.points?.length >= 2) {
+      const idx = Number(pointIndex)
+      if (!Number.isInteger(idx) || idx <= 0 || idx >= curve.points.length - 1) {
+        pointIndex = null
+      }
     }
     const point = curve && pointIndex != null ? curve.points?.[pointIndex] : null
     const { xAxis, yAxis } = getPrimaryAxes(axes)
     const anchor = {
-      x: preset.anchor?.x ?? point?.x ?? ((xAxis?.min ?? 0.3) + (xAxis?.max ?? 2)) / 2,
-      y: preset.anchor?.y ?? point?.y ?? ((yAxis?.min ?? 60) + (yAxis?.max ?? 1000)) / 2,
+      x: preset.anchor?.x ?? point?.x,
+      y: preset.anchor?.y ?? point?.y,
     }
+    if ((anchor.x == null || anchor.y == null) && curve && !point) {
+      const interior = pickInteriorCurveAnchor(curve, axes)
+      if (interior) {
+        if (anchor.x == null) anchor.x = interior.x
+        if (anchor.y == null) anchor.y = interior.y
+      }
+    }
+    if (anchor.x == null) anchor.x = ((xAxis?.min ?? 0.3) + (xAxis?.max ?? 2)) / 2
+    if (anchor.y == null) anchor.y = ((yAxis?.min ?? 60) + (yAxis?.max ?? 1000)) / 2
     const spread = (annotations.length % 5) * 0.03
     const label = {
       x: preset.label?.x ?? anchor.x + ((xAxis?.max ?? 2) - (xAxis?.min ?? 0.3)) * (0.08 + spread) * (xAxis?.scale_type === 'log' ? 0.3 : 1),
@@ -630,6 +765,7 @@ export default function useFanChartData() {
       font_size: preset.font_size ?? 11,
       show_leader: preset.show_leader !== false,
       layer_type: preset.layer_type ?? curve?.curve_type ?? activeLayer,
+      manual: preset.manual ?? false,
     }
     setAnnotationsState(prev => [...prev, annotation])
     return annotation
@@ -1269,6 +1405,7 @@ export default function useFanChartData() {
     selectedPoint, setSelectedPoint,
     handleAxesChange,
     updateAnnotation, deleteAnnotation, addAnnotation, updateCurveLabelPosition,
+    setAnnotationManual, applyLabelLayout,
     handleUpdatePoint, handleDeletePoint, handleSelectPoint,
     handleCurveUpdate, handleCurveTranslated, handleDeleteCurve, handleSelectCurve, handleSelectLayer,
     handleInsertPoint: handleAddPoint,

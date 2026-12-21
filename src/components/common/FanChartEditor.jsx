@@ -5,12 +5,14 @@ import { GridRows, GridColumns } from '@visx/grid'
 import { curveMonotoneX, curveLinear } from 'd3-shape'
 import ChartAxes from '../fanchart/ChartAxes'
 import AnnotationsLayer from '../fanchart/AnnotationsLayer'
-import CurveLabelText from '../fanchart/CurveLabelText'
+import LeaderLabel from '../fanchart/LeaderLabel'
 import {
   defaultLayerSettings,
   getLayerLabelFontSize,
+  getLayerLabelLineWidth,
   getLayerLineWidth,
   normalizeAxes,
+  isCurveLabelPlacement,
   LAYER_LABELS,
 } from '../../pages/fanchart/chartConfig'
 import {
@@ -24,9 +26,23 @@ import {
   getLayerAxes,
   getPrimaryAxes,
   panView,
+  resolveAnnotationAnchor,
   splitGridTicks,
   zoomAtPoint,
 } from '../../pages/fanchart/chartMath'
+import {
+  computeLabelGeometry,
+  createTextMeasurer,
+  layoutLabels,
+} from '../../pages/fanchart/labelLayout'
+import {
+  CURVE_ANCHOR_END_MARGIN_PX,
+  CURVE_ANCHOR_STEP_PX,
+  defaultCurveAnchorPoint,
+  projectPointToCurve,
+  sampleCurveOnScreen,
+  sampleInteriorCurveAnchors,
+} from '../../pages/fanchart/curveAnchors'
 
 const CURVE_COLORS = {
   PRESSURE: '#1d4ed8',  // синий
@@ -106,6 +122,8 @@ export default function FanChartEditor({
   onUpdateAnnotation = null,
   onCurveLabelMove = null,
   annotationsEditable = null,
+  layoutRequest = null,
+  onLayoutApply = null,
   selectedPoint = null,
   onSelectPoint = null,
   onInsertPoint = null,
@@ -222,10 +240,11 @@ export default function FanChartEditor({
     () => createViewScales(resolvedAxes, innerW, innerH, view),
     [resolvedAxes, innerW, innerH, view],
   )
-  const { scales } = viewInfo
+  const { scales, baseScales } = viewInfo
   const { xAxis: primaryXAxis, yAxis: primaryYAxis } = getPrimaryAxes(resolvedAxes)
   const primaryXScale = scales[primaryXAxis?.id]
   const primaryYScale = scales[primaryYAxis?.id]
+  const measureText = useMemo(() => createTextMeasurer(), [])
 
   const getCurveScales = useCallback((curveType) => {
     const { xAxis, yAxis } = getLayerAxes(resolvedAxes, curveType)
@@ -236,6 +255,16 @@ export default function FanChartEditor({
       yScale: scales[yAxis?.id],
     }
   }, [resolvedAxes, scales])
+
+  const getBaseCurveScales = useCallback((curveType) => {
+    const { xAxis, yAxis } = getLayerAxes(resolvedAxes, curveType)
+    return {
+      xAxis,
+      yAxis,
+      xScale: baseScales[xAxis?.id],
+      yScale: baseScales[yAxis?.id],
+    }
+  }, [resolvedAxes, baseScales])
 
   const handleTooltip = useCallback((screenX, screenY) => {
     if (screenX === null) { setTooltip(null); return }
@@ -519,7 +548,11 @@ export default function FanChartEditor({
     const map = new Map()
     for (const a of annotations || []) {
       if (a?.kind !== 'curve_label' || a.curve_id == null) continue
-      map.set(String(a.curve_id), { anchor: a.anchor, label: a.label })
+      map.set(String(a.curve_id), {
+        anchor: a.anchor,
+        label: a.label,
+        manual: a.manual !== false,
+      })
     }
     return map
   }, [annotations])
@@ -533,11 +566,16 @@ export default function FanChartEditor({
       const { xScale, yScale } = getCurveScales(curve.curve_type)
       if (!xScale || !yScale) return
       const sorted = [...curve.points].sort((a, b) => a.x - b.x)
-      const targetX = sorted[0].x + (sorted.at(-1).x - sorted[0].x) * 0.85
-      const pt = sorted.reduce((best, p) =>
-        Math.abs(p.x - targetX) < Math.abs(best.x - targetX) ? p : best)
-      const sx = xScale(pt.x)
-      const sy = yScale(pt.y)
+      const defaultAnchor = defaultCurveAnchorPoint(
+        sorted,
+        xScale,
+        yScale,
+        curve.interpolation,
+        { marginPx: CURVE_ANCHOR_END_MARGIN_PX },
+      )
+      if (!defaultAnchor) return
+      const sx = defaultAnchor.px
+      const sy = defaultAnchor.py
       if (!Number.isFinite(sx) || !Number.isFinite(sy)) return
       const override = curveLabelOverrides.get(String(curve.id))
       let fixed = false
@@ -554,7 +592,10 @@ export default function FanChartEditor({
       }
       let anchorSx = sx
       let anchorSy = sy
-      let anchorData = { x: pt.x, y: pt.y }
+      let anchorData = {
+        x: +Number(defaultAnchor.x).toFixed(4),
+        y: +Number(defaultAnchor.y).toFixed(4),
+      }
       if (override?.anchor) {
         const ax = xScale(override.anchor.x)
         const ay = yScale(override.anchor.y)
@@ -569,6 +610,7 @@ export default function FanChartEditor({
         labelSx, labelScreenY, fixed,
         label: curve.label, color: curveColor(curve), locked: isCurveLocked(curve),
         fontSize: getLayerLabelFontSize(curve.curve_type, resolvedLayerSettings),
+        lineWidth: getLayerLabelLineWidth(curve.curve_type, resolvedLayerSettings),
       })
     })
 
@@ -591,6 +633,250 @@ export default function FanChartEditor({
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [curves, resolvedAxes, scales, resolvedLayerSettings, innerH, curveLabelOverrides])
+
+  const lastLayoutRequestRef = useRef(null)
+
+  useEffect(() => {
+    const requestId = layoutRequest?.id
+    if (requestId == null || requestId === 0 || !onLayoutApply) return
+    if (lastLayoutRequestRef.current === requestId) return
+    lastLayoutRequestRef.current = requestId
+
+    const scope = layoutRequest.scope === 'active' ? 'active' : 'all'
+    const includeManual = layoutRequest.includeManual === true
+    const layerVisible = (type) => (
+      resolvedLayerSettings.layers?.[type]?.visible !== false
+    )
+    const layerLocked = (type) => (
+      resolvedLayerSettings.layers?.[type]?.locked === true
+    )
+
+    const items = []
+    const curvesList = curves || []
+    const annotationList = annotations || []
+    const overrides = new Map()
+    for (const a of annotationList) {
+      if (a?.kind === 'curve_label' && a.curve_id != null) {
+        overrides.set(String(a.curve_id), a)
+      }
+    }
+
+    const scalePoint = (xScale, yScale, x, y) => {
+      if (!xScale || !yScale) return null
+      const sx = xScale(x)
+      const sy = yScale(y)
+      return Number.isFinite(sx) && Number.isFinite(sy) ? { x: sx, y: sy } : null
+    }
+
+    const anchorCandidatesFor = (curve, xScale, yScale) => {
+      if (!curve?.points?.length || curve.points.length < 2) return []
+      const sortedPoints = [...curve.points].sort((a, b) => a.x - b.x)
+      const candidates = sampleInteriorCurveAnchors(
+        sortedPoints,
+        xScale,
+        yScale,
+        curve.interpolation,
+        {
+          marginPx: CURVE_ANCHOR_END_MARGIN_PX,
+          stepPx: CURVE_ANCHOR_STEP_PX,
+        },
+      )
+      return candidates.map(p => ({ x: p.px, y: p.py }))
+    }
+
+    // Метки кривых
+    for (const curve of curvesList) {
+      if (!curve || !layerVisible(curve.curve_type)) continue
+      if (!curve.points?.length || !curve.label) continue
+      const { xScale, yScale } = getBaseCurveScales(curve.curve_type)
+      if (!xScale || !yScale) continue
+      const sorted = [...curve.points].sort((a, b) => a.x - b.x)
+      const defaultAnchor = defaultCurveAnchorPoint(
+        sorted,
+        xScale,
+        yScale,
+        curve.interpolation,
+        { marginPx: CURVE_ANCHOR_END_MARGIN_PX },
+      )
+      if (!defaultAnchor) continue
+      const defaultAnchorPx = { x: defaultAnchor.px, y: defaultAnchor.py }
+      const override = overrides.get(String(curve.id))
+      let anchorPx = defaultAnchorPx
+      if (override?.anchor) {
+        const p = scalePoint(xScale, yScale, override.anchor.x, override.anchor.y)
+        if (p) anchorPx = p
+      }
+      let labelPx = { x: defaultAnchorPx.x + 10, y: defaultAnchorPx.y }
+      if (override?.label) {
+        const p = scalePoint(xScale, yScale, override.label.x, override.label.y)
+        if (p) labelPx = p
+      }
+      const anchorCandidates = anchorCandidatesFor(curve, xScale, yScale)
+      const layerType = curve.curve_type
+      const inScope = scope !== 'active' || layerType === activeLayer
+      const fixed = !inScope || layerLocked(layerType)
+        || (!includeManual && Boolean(override) && override.manual !== false)
+      items.push({
+        id: `curve:${curve.id}`,
+        kind: 'curve',
+        curveId: curve.id,
+        layerType,
+        text: curve.label,
+        fontSize: getLayerLabelFontSize(layerType, resolvedLayerSettings),
+        anchorX: anchorPx.x,
+        anchorY: anchorPx.y,
+        anchorCandidates,
+        anchorMovable: anchorCandidates.length > 0,
+        labelX: labelPx.x,
+        labelY: labelPx.y,
+        manual: fixed,
+        showLeader: true,
+      })
+    }
+
+    // Пользовательские выноски
+    for (const a of annotationList) {
+      if (!a || isCurveLabelPlacement(a)) continue
+      if (!String(a.text ?? '').trim()) continue
+      const anchorInfo = resolveAnnotationAnchor(a, curvesList)
+      const layerType = anchorInfo.layerType || 'PRESSURE'
+      if (!layerVisible(layerType)) continue
+      const { xScale, yScale } = getBaseCurveScales(layerType)
+      if (!xScale || !yScale) continue
+      const anchorPx = scalePoint(xScale, yScale, anchorInfo.x, anchorInfo.y)
+      if (!anchorPx) continue
+      const labelPx = scalePoint(
+        xScale,
+        yScale,
+        a.label?.x ?? anchorInfo.x,
+        a.label?.y ?? anchorInfo.y,
+      ) ?? anchorPx
+      const anchorCurve = anchorInfo.curve
+      const anchorCandidates = anchorCurve?.points?.length >= 2
+        ? anchorCandidatesFor(anchorCurve, xScale, yScale)
+        : []
+      const inScope = scope !== 'active' || layerType === activeLayer
+      const fixed = !inScope || layerLocked(layerType)
+        || (!includeManual && a.manual !== false)
+      items.push({
+        id: `ann:${a.id}`,
+        kind: 'annotation',
+        annotationId: a.id,
+        curveId: anchorCurve?.id ?? null,
+        layerType,
+        text: a.text || '',
+        fontSize: a.font_size || 11,
+        anchorX: anchorPx.x,
+        anchorY: anchorPx.y,
+        anchorCandidates,
+        anchorMovable: anchorCandidates.length > 0,
+        labelX: labelPx.x,
+        labelY: labelPx.y,
+        manual: fixed,
+        showLeader: a.show_leader !== false,
+      })
+    }
+
+    // Координаты внутри группы с translate(margin.left, margin.top):
+    // видимая область SVG — от -margin.left/-margin.top до правого/нижнего края.
+    const bounds = {
+      left: -margin.left + 2,
+      top: -margin.top + 2,
+      right: innerW + margin.right - 2,
+      bottom: innerH + margin.bottom - 2,
+    }
+    const obstacles = []
+    const hasLeft = resolvedAxes.items.some(a => a.orientation === 'left')
+    const hasRight = resolvedAxes.items.some(a => a.orientation === 'right')
+    const hasTop = resolvedAxes.items.some(a => a.orientation === 'top')
+    const hasBottom = resolvedAxes.items.some(a => a.orientation === 'bottom')
+    if (hasLeft) {
+      obstacles.push({
+        x: -margin.left, y: -margin.top, width: margin.left, height,
+      })
+    }
+    if (hasRight) {
+      obstacles.push({
+        x: innerW, y: -margin.top, width: margin.right, height,
+      })
+    }
+    if (hasTop) {
+      obstacles.push({
+        x: -margin.left, y: -margin.top, width, height: margin.top,
+      })
+    }
+    if (hasBottom) {
+      obstacles.push({
+        x: -margin.left, y: innerH, width, height: margin.bottom,
+      })
+    }
+
+    // Линии видимых кривых в базовых координатах — чтобы минимизировать
+    // пересечения выносок с кривыми.
+    const avoidLines = []
+    for (const curve of curvesList) {
+      if (!curve || !layerVisible(curve.curve_type)) continue
+      if (!curve.points || curve.points.length < 2) continue
+      const { xScale, yScale } = getBaseCurveScales(curve.curve_type)
+      if (!xScale || !yScale) continue
+      const sortedPoints = [...curve.points].sort((a, b) => a.x - b.x)
+      const samples = sampleCurveOnScreen(
+        sortedPoints,
+        xScale,
+        yScale,
+        curve.interpolation,
+      )
+      if (samples.length < 2) continue
+      const segments = []
+      for (let i = 1; i < samples.length; i++) {
+        segments.push({
+          a: { x: samples[i - 1].px, y: samples[i - 1].py },
+          b: { x: samples[i].px, y: samples[i].py },
+        })
+      }
+      if (segments.length) {
+        avoidLines.push({ id: curve.id, segments })
+      }
+    }
+
+    const laid = layoutLabels({
+      items,
+      bounds,
+      obstacles,
+      avoidLines,
+      measureText,
+    })
+    const itemById = new Map(items.map(item => [item.id, item]))
+    const placements = []
+    for (const result of laid) {
+      if (!result || result.fixed) continue
+      const item = itemById.get(result.id)
+      if (!item) continue
+      const { xScale, yScale } = getBaseCurveScales(item.layerType)
+      if (!xScale || !yScale) continue
+      const x = xScale.invert(result.labelX)
+      const y = yScale.invert(result.labelY)
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+      const label = { x: +Number(x).toFixed(4), y: +Number(y).toFixed(4) }
+      const placement = item.kind === 'annotation'
+        ? { kind: 'annotation', id: item.annotationId, label }
+        : { kind: 'curve', curveId: item.curveId, label }
+      if (item.anchorMovable) {
+        const ax = xScale.invert(result.anchorX)
+        const ay = yScale.invert(result.anchorY)
+        if (Number.isFinite(ax) && Number.isFinite(ay)) {
+          placement.anchor = {
+            x: +Number(ax).toFixed(4),
+            y: +Number(ay).toFixed(4),
+          }
+        }
+      }
+      placements.push(placement)
+    }
+    onLayoutApply(placements)
+    // Запускаем только по новому запросу из панели, не на каждое изменение данных.
+  }, [layoutRequest, onLayoutApply, curves, annotations, resolvedAxes, resolvedLayerSettings,
+    activeLayer, margin, innerW, innerH, width, height, getBaseCurveScales, measureText])
 
   const handleCurveLabelMouseDown = (e, pos) => {
     if (!onCurveLabelMove || pos.locked || traceMode || ocrPickMode || e.button !== 0) return
@@ -615,6 +901,7 @@ export default function FanChartEditor({
       onCurveLabelMove(pos.curve.id, {
         anchor: pos.anchorData,
         label: { x: +Number(nx).toFixed(4), y: +Number(ny).toFixed(4) },
+        manual: true,
       })
     }
     const onUp = () => {
@@ -639,6 +926,7 @@ export default function FanChartEditor({
       x: xScale.invert(pos.labelSx),
       y: yScale.invert(pos.labelScreenY),
     }
+    const curvePoints = [...(pos.curve.points || [])].sort((a, b) => a.x - b.x)
     const onMove = (ev) => {
       const dx = ev.clientX - startX
       const dy = ev.clientY - startY
@@ -646,12 +934,25 @@ export default function FanChartEditor({
       let ny = yScale.invert(yScale(startAnchor.y) + dy)
       if (xAxis?.scale_type === 'log' && nx <= 0) nx = startAnchor.x
       if (yAxis?.scale_type === 'log' && ny <= 0) ny = startAnchor.y
+      // Якорь метки кривой скользит только по самой кривой и не попадает на концы.
+      const projected = projectPointToCurve(
+        curvePoints,
+        xScale(startAnchor.x) + dx,
+        yScale(startAnchor.y) + dy,
+        xScale,
+        yScale,
+        pos.curve.interpolation,
+        { marginPx: CURVE_ANCHOR_END_MARGIN_PX },
+      )
+      const anchorX = projected ? projected.x : nx
+      const anchorY = projected ? projected.y : ny
       onCurveLabelMove(pos.curve.id, {
-        anchor: { x: +Number(nx).toFixed(4), y: +Number(ny).toFixed(4) },
+        anchor: { x: +Number(anchorX).toFixed(4), y: +Number(anchorY).toFixed(4) },
         label: {
           x: +Number(labelData.x).toFixed(4),
           y: +Number(labelData.y).toFixed(4),
         },
+        manual: true,
       })
     }
     const onUp = () => {
@@ -1044,6 +1345,7 @@ export default function FanChartEditor({
                 layerSettings={resolvedLayerSettings}
                 onUpdate={onUpdateAnnotation}
                 onBeforeEdit={onBeforeEdit}
+                measureText={measureText}
               />
             </g>
           )}
@@ -1056,8 +1358,18 @@ export default function FanChartEditor({
             {labelPositions.map(pos => {
               const isActive = activeCurveId != null && String(pos.id) === String(activeCurveId)
               const fontSize = pos.fontSize
-              const labelW = pos.label.length * fontSize * 0.6 + 8
-              const labelH = fontSize + 4
+              const geometry = computeLabelGeometry({
+                text: pos.label,
+                fontSize,
+                labelX: pos.labelSx,
+                labelY: pos.labelScreenY,
+                anchorX: pos.anchorSx,
+                anchorY: pos.anchorSy,
+                showLeader: true,
+                measureText,
+              })
+              const labelW = geometry.boxW
+              const labelH = geometry.boxH
               const canDrag = Boolean(
                 onCurveLabelMove && !pos.locked && !traceMode && !ocrPickMode,
               )
@@ -1065,39 +1377,29 @@ export default function FanChartEditor({
                 <g key={`label-${pos.id}`}
                   data-export-opacity="1"
                   opacity={(activeCurveId && !isActive ? 0.35 : 1)}>
-                  <line
-                    x1={pos.anchorSx} y1={pos.anchorSy}
-                    x2={pos.labelSx - 4} y2={pos.labelScreenY}
-                    stroke={pos.color} strokeWidth={0.5} opacity={0.6}
-                  />
-                  <rect
-                    x={pos.labelSx - 4}
-                    y={pos.labelScreenY - labelH / 2 - 1}
-                    width={labelW}
-                    height={labelH + 2}
-                    rx={2}
-                    fill="white"
-                    opacity={0.85}
-                  />
-                  <text
-                    x={pos.labelSx}
-                    y={pos.labelScreenY}
+                  <LeaderLabel
+                    text={pos.label}
                     fontSize={fontSize}
-                    fill={pos.color === '#ffffff' ? '#111827' : pos.color}
-                    dominantBaseline="middle"
-                    pointerEvents="none"
-                    className="font-gost"
-                  >
-                    <CurveLabelText text={pos.label} fontSize={fontSize} />
-                  </text>
+                    color={pos.color}
+                    textColor={pos.color === '#ffffff' ? '#111827' : pos.color}
+                    labelX={pos.labelSx}
+                    labelY={pos.labelScreenY}
+                    anchorX={pos.anchorSx}
+                    anchorY={pos.anchorSy}
+                    showLeader
+                    geometry={geometry}
+                    measureText={measureText}
+                    backingOpacity={0.9}
+                    lineWidth={pos.lineWidth}
+                  />
                   {canDrag && (
                     <>
                       <rect
                         data-curve-label-hit={pos.id}
-                        x={pos.labelSx - 8}
-                        y={pos.labelScreenY - labelH / 2 - 4}
-                        width={labelW + 12}
-                        height={labelH + 8}
+                        x={geometry.boxX - 4}
+                        y={geometry.boxY - 3}
+                        width={labelW + 8}
+                        height={labelH + 6}
                         fill="transparent"
                         pointerEvents="all"
                         data-export-ignore="true"

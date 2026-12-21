@@ -8,6 +8,7 @@ import {
   formatCurveLabel,
   getCurveLabelPlaceholder,
   getLayerLabelFontSize,
+  getLayerLabelLineWidth,
   getLayerLineWidth,
   getLayerPrefix,
   getLayerSuffix,
@@ -132,6 +133,12 @@ describe('chartConfig — нормализация', () => {
     expect(defaultLayerSettings().layers.POWER.line_width).toBe(2.5)
     expect(normalizeLayerSettings({ layers: { POWER: { prefix: 'N=' } } }).layers.POWER.prefix).toBe('N=')
     expect(formatCurveLabel({ curve_type: 'POWER', param_value: 0.55 })).toBe('Nу=0,55 кВт')
+    expect(getLayerLabelLineWidth('POWER')).toBe(0.75)
+    const customLabelLine = normalizeLayerSettings({ layers: { POWER: { label_line_width: 2.4 } } })
+    expect(getLayerLabelLineWidth('POWER', customLabelLine)).toBe(2.4)
+    expect(defaultLayerSettings().layers.POWER.label_line_width).toBe(0.75)
+    expect(normalizeLayerSettings({ layers: { POWER: { label_line_width: 99 } } })
+      .layers.POWER.label_line_width).toBe(6)
   })
 
   it('аннотации нормализуются и получают дефолты', () => {
@@ -141,12 +148,19 @@ describe('chartConfig — нормализация', () => {
     expect(list[0]).toMatchObject({
       id: 'a', text: 'n=1', curve_id: 'c1', point_index: 0,
       anchor: { x: 1, y: 2 }, label: { x: 3, y: 4 }, show_leader: true,
+      manual: true,
     })
     const withKind = normalizeAnnotations([
       { id: 'lp', kind: 'curve_label', curve_id: 5, label: { x: 1, y: 2 } },
     ])
     expect(withKind[0].kind).toBe('curve_label')
     expect(withKind[0].label).toEqual({ x: 1, y: 2 })
+    // У служебной метки кривой без якоря anchor остаётся пустым (якорь — на кривой).
+    expect(withKind[0].anchor).toBeNull()
+    const auto = normalizeAnnotations([
+      { id: 'a2', text: 'авто', anchor: { x: 1, y: 2 }, label: { x: 3, y: 4 }, manual: false },
+    ])
+    expect(auto[0].manual).toBe(false)
   })
 
   it('калибровка: отвергает битые данные и создаёт дефолт по размерам картинки', () => {

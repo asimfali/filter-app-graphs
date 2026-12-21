@@ -16,14 +16,16 @@ describe('LayersPanel — настройки префикса, суффикса 
     )
     const prefixInputs = screen.getAllByTitle(/Префикс меток/)
     const suffixInputs = screen.getAllByTitle(/Суффикс\/единицы/)
-    const widthInputs = screen.getAllByTitle(/Толщина линий/)
+    const widthInputs = screen.getAllByTitle(/Толщина линий слоя/)
     const fontInputs = screen.getAllByTitle(/Высота шрифта меток/)
+    const labelWidthInputs = screen.getAllByTitle(/Толщина линий выносок/)
 
     // POWER — третий слой в порядке CURVE_TYPE_ORDER
     expect(prefixInputs[2].value).toBe('Nу=')
     expect(suffixInputs[2].value).toBe('кВт')
     expect(Number(widthInputs[2].value)).toBe(2.5)
     expect(Number(fontInputs[2].value)).toBe(10)
+    expect(Number(labelWidthInputs[2].value)).toBe(0.75)
 
     fireEvent.change(suffixInputs[2], { target: { value: ' Вт' } })
     expect(onChange).toHaveBeenCalled()
@@ -35,5 +37,8 @@ describe('LayersPanel — настройки префикса, суффикса 
 
     fireEvent.change(fontInputs[2], { target: { value: '16' } })
     expect(onChange.mock.calls.at(-1)[0].layers.POWER.label_font_size).toBe(16)
+
+    fireEvent.change(labelWidthInputs[2], { target: { value: '1.5' } })
+    expect(onChange.mock.calls.at(-1)[0].layers.POWER.label_line_width).toBe(1.5)
   })
 })

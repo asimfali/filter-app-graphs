@@ -3,6 +3,7 @@ import {
   CURVE_TYPE_ORDER,
   LAYER_LABELS,
   getLayerLabelFontSize,
+  getLayerLabelLineWidth,
   getLayerLineWidth,
 } from '../../pages/fanchart/chartConfig'
 import ExactNumberInput from '../common/ExactNumberInput'
@@ -53,6 +54,7 @@ export default function LayersPanel({
           const isActive = activeLayer === type
           const lineWidth = getLayerLineWidth(type, layerSettings)
           const labelFontSize = getLayerLabelFontSize(type, layerSettings)
+          const labelLineWidth = getLayerLabelLineWidth(type, layerSettings)
           return (
             <div
               key={type}
@@ -165,6 +167,16 @@ export default function LayersPanel({
                     onCommit={v => patchLayer(type, { label_font_size: v })}
                     className="w-11 min-w-0 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300"
                     title="Высота шрифта меток слоя, px"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[10px] text-gray-400 dark:text-gray-500 min-w-0 flex-1">
+                  вын.
+                  <ExactNumberInput
+                    value={labelLineWidth}
+                    min={0.2} max={6} step={0.1}
+                    onCommit={v => patchLayer(type, { label_line_width: v })}
+                    className="w-11 min-w-0 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300"
+                    title="Толщина линий выносок слоя, px"
                   />
                 </label>
               </div>

@@ -229,13 +229,84 @@ describe('useFanChartData — кривые и выноски', () => {
     })
     const placement = result.current.annotations.find(a => a.kind === 'curve_label')
     expect(placement).toMatchObject({
-      kind: 'curve_label', curve_id: 10, label: { x: 1.25, y: 180 },
+      kind: 'curve_label', curve_id: 10, label: { x: 1.25, y: 180 }, manual: true,
     })
     selectionApi.fanChartSave.mockResolvedValue(ok({ success: true }))
     await act(async () => { await result.current.handleSave() })
     const payload = selectionApi.fanChartSave.mock.calls.at(-1)[1]
     const pos = payload.annotations.find(a => a.kind === 'curve_label')
-    expect(pos).toMatchObject({ curve_id: 10, label: { x: 1.25, y: 180 } })
+    expect(pos).toMatchObject({ curve_id: 10, label: { x: 1.25, y: 180 }, manual: true })
+  })
+
+  it('новая выноска создаётся авто, ручное перетаскивание закрепляет её', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.addAnnotation({ text: 'Авто', curve_id: 10 }) })
+    const created = result.current.annotations.find(a => a.text === 'Авто')
+    expect(created.manual).toBe(false)
+    // Новая выноска цепляется к внутренней точке кривой, а не к её концу,
+    // даже если выбранная точка оказалась началом/концом.
+    expect(created.point_index).toBeNull()
+    act(() => {
+      result.current.handleSelectPoint(10, 1)
+      result.current.addAnnotation({ text: 'С конца' })
+    })
+    const fromEnd = result.current.annotations.find(a => a.text === 'С конца')
+    expect(fromEnd.point_index).toBeNull()
+    expect(fromEnd.anchor).toBeTruthy()
+    expect(fromEnd.anchor).not.toEqual(chart1.curves[0].points[1])
+    expect(created.anchor).toBeTruthy()
+    expect(created.anchor).not.toEqual(chart1.curves[0].points[0])
+    expect(created.anchor).not.toEqual(chart1.curves[0].points[1])
+    expect(created.anchor.x).toBeGreaterThan(0.5)
+    expect(created.anchor.x).toBeLessThan(1)
+    expect(created.anchor.y).toBeGreaterThan(150)
+    expect(created.anchor.y).toBeLessThan(200)
+    act(() => { result.current.updateAnnotation(created.id, { text: 'Авто 2' }) })
+    expect(result.current.annotations.find(a => a.id === created.id).manual).toBe(false)
+    act(() => { result.current.updateAnnotation(created.id, { label: { x: 0.8, y: 210 } }) })
+    expect(result.current.annotations.find(a => a.id === created.id).manual).toBe(true)
+    act(() => { result.current.setAnnotationManual(created.id, false) })
+    expect(result.current.annotations.find(a => a.id === created.id).manual).toBe(false)
+  })
+
+  it('применяет автораскладку одной записью истории и откатывает её через undo', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart1) })
+    act(() => { result.current.addAnnotation({ text: 'Авто', curve_id: 10 }) })
+    const autoAnn = result.current.annotations.find(a => a.text === 'Авто')
+    const before = result.current.annotations.length
+    act(() => {
+      result.current.applyLabelLayout([
+        {
+          kind: 'annotation', id: autoAnn.id,
+          label: { x: 0.75, y: 210 },
+          anchor: { x: 0.65, y: 190 },
+        },
+        {
+          kind: 'curve', curveId: 10,
+          label: { x: 1.3, y: 170 },
+          anchor: { x: 0.9, y: 165 },
+        },
+      ])
+    })
+    const updatedAnn = result.current.annotations.find(a => a.id === autoAnn.id)
+    expect(updatedAnn.label).toEqual({ x: 0.75, y: 210 })
+    expect(updatedAnn.anchor).toEqual({ x: 0.65, y: 190 })
+    expect(updatedAnn.point_index).toBeNull()
+    expect(updatedAnn.manual).toBe(false)
+    const placement = result.current.annotations.find(a => a.kind === 'curve_label')
+    expect(placement).toMatchObject({
+      curve_id: 10,
+      anchor: { x: 0.9, y: 165 },
+      label: { x: 1.3, y: 170 },
+      manual: false,
+    })
+    expect(result.current.annotations).toHaveLength(before + 1)
+    act(() => { result.current.undo() })
+    expect(result.current.annotations).toHaveLength(before)
+    expect(result.current.annotations.find(a => a.id === autoAnn.id).label)
+      .toEqual(autoAnn.label)
   })
 
   it('после сохранения обновляет карточку в списке и следующий выбор грузит свежий detail', async () => {

@@ -1,17 +1,26 @@
 /* eslint-disable react/prop-types */
 import { useEffect, useRef } from 'react'
-import CurveLabelText from './CurveLabelText'
-import { isCurveLabelPlacement } from '../../pages/fanchart/chartConfig'
+import LeaderLabel from './LeaderLabel'
+import {
+  getLayerLabelLineWidth,
+  isCurveLabelPlacement,
+} from '../../pages/fanchart/chartConfig'
 import { getLayerAxes, resolveAnnotationAnchor } from '../../pages/fanchart/chartMath'
+import { computeLabelGeometry } from '../../pages/fanchart/labelLayout'
+import {
+  CURVE_ANCHOR_END_MARGIN_PX,
+  projectPointToCurve,
+} from '../../pages/fanchart/curveAnchors'
 
 function AnnotationItem({
-  annotation, curves, axes, scales, editable, locked, onUpdate, onBeforeEdit,
+  annotation, curves, axes, scales, editable, locked, onUpdate, onBeforeEdit, measureText,
+  lineWidth = 0.75,
 }) {
   const dragRef = useRef(null)
   const annotationRef = useRef(annotation)
   useEffect(() => { annotationRef.current = annotation }, [annotation])
 
-  const anchorInfo = resolveAnnotationAnchor(annotation, curves, axes)
+  const anchorInfo = resolveAnnotationAnchor(annotation, curves)
   const layerType = anchorInfo.layerType || 'PRESSURE'
   const { xAxis, yAxis } = getLayerAxes(axes, layerType)
   const xScale = scales[xAxis?.id]
@@ -27,34 +36,18 @@ function AnnotationItem({
   const color = annotation.color || anchorInfo.curve?.color || '#111827'
   const fontSize = annotation.font_size || 11
   const text = annotation.text || ''
-  const textWidth = Math.max(18, text.length * fontSize * 0.62 + 8)
-  const boxH = fontSize + 8
-  const boxPadX = 4
-  const boxX = labelSx - boxPadX
-  const boxY = labelSy - boxH / 2
-  const boxW = textWidth + boxPadX * 2
   const showLeader = annotation.show_leader !== false
-
-  // Конец линии-указателя — ближайшая точка на рамке текста, чтобы линия
-  // не проходила поверх подписи.
-  const clampPx = (v, min, max) => Math.max(min, Math.min(max, v))
-  let leaderEndX = boxX
-  let leaderEndY = clampPx(anchorSy, boxY, boxY + boxH)
-  if (anchorSx > boxX + boxW) {
-    leaderEndX = boxX + boxW
-    leaderEndY = clampPx(anchorSy, boxY, boxY + boxH)
-  } else if (anchorSx >= boxX) {
-    if (anchorSy < boxY) {
-      leaderEndX = clampPx(anchorSx, boxX, boxX + boxW)
-      leaderEndY = boxY
-    } else if (anchorSy > boxY + boxH) {
-      leaderEndX = clampPx(anchorSx, boxX, boxX + boxW)
-      leaderEndY = boxY + boxH
-    } else {
-      leaderEndX = boxX
-      leaderEndY = anchorSy
-    }
-  }
+  const geometry = computeLabelGeometry({
+    text,
+    fontSize,
+    labelX: labelSx,
+    labelY: labelSy,
+    anchorX: anchorSx,
+    anchorY: anchorSy,
+    showLeader,
+    measureText,
+  })
+  const { boxX, boxY, boxW, boxH } = geometry
 
   const handleMouseDown = (e) => {
     if (!editable || locked) return
@@ -85,6 +78,7 @@ function AnnotationItem({
       if (yAxis?.scale_type === 'log' && ny <= 0) ny = d.startLabel.y
       onUpdate(annotationRef.current.id, {
         label: { x: +nx.toFixed(4), y: +ny.toFixed(4) },
+        manual: true,
       })
     }
     const onUp = () => {
@@ -104,6 +98,10 @@ function AnnotationItem({
     const startClientX = e.clientX
     const startClientY = e.clientY
     const startAnchor = { x: anchorInfo.x, y: anchorInfo.y }
+    const curve = anchorInfo.curve
+    const curvePoints = curve?.points?.length
+      ? [...curve.points].sort((a, b) => a.x - b.x)
+      : null
     const onMove = (ev) => {
       const dx = ev.clientX - startClientX
       const dy = ev.clientY - startClientY
@@ -111,11 +109,31 @@ function AnnotationItem({
       let ny = yScale.invert(yScale(startAnchor.y) + dy)
       if (xAxis?.scale_type === 'log' && nx <= 0) nx = startAnchor.x
       if (yAxis?.scale_type === 'log' && ny <= 0) ny = startAnchor.y
-      // При перетаскивании точка привязки отвязывается от точки кривой и
-      // становится свободной координатой.
+      let anchorX = nx
+      let anchorY = ny
+      // Если выноска привязана к кривой — якорь скользит только по ней,
+      // не попадая на концы кривой (там точки редактирования).
+      if (curvePoints?.length >= 2) {
+        const projected = projectPointToCurve(
+          curvePoints,
+          xScale(startAnchor.x) + dx,
+          yScale(startAnchor.y) + dy,
+          xScale,
+          yScale,
+          curve.interpolation,
+          { marginPx: CURVE_ANCHOR_END_MARGIN_PX },
+        )
+        if (projected) {
+          anchorX = projected.x
+          anchorY = projected.y
+        }
+      }
+      // При перетаскивании точка привязки отвязывается от конкретной точки
+      // кривой, но остаётся на самой кривой.
       onUpdate(annotationRef.current.id, {
         point_index: null,
-        anchor: { x: +nx.toFixed(4), y: +ny.toFixed(4) },
+        anchor: { x: +anchorX.toFixed(4), y: +anchorY.toFixed(4) },
+        manual: true,
       })
     }
     const onUp = () => {
@@ -133,35 +151,19 @@ function AnnotationItem({
       style={{ cursor: editable && !locked ? 'move' : 'default' }}
       onMouseDown={handleMouseDown}
     >
-      {showLeader && (
-        <line
-          x1={anchorSx} y1={anchorSy}
-          x2={leaderEndX} y2={leaderEndY}
-          stroke={color} strokeWidth={0.8} opacity={0.85}
-        />
-      )}
-      {/* Подпись как на графиках по ГОСТ: обычный текст на белой подложке,
-          перекрывающей линии сетки/кривых */}
-      <rect
-        x={boxX}
-        y={boxY}
-        width={boxW}
-        height={boxH}
-        rx={1}
-        fill="white"
-        opacity={0.95}
-      />
-      <text
-        x={labelSx}
-        y={labelSy}
+      <LeaderLabel
+        text={text}
         fontSize={fontSize}
-        fill={color}
-        dominantBaseline="middle"
-        pointerEvents="none"
-        className="font-gost"
-      >
-        <CurveLabelText text={text} fontSize={fontSize} />
-      </text>
+        color={color}
+        labelX={labelSx}
+        labelY={labelSy}
+        anchorX={anchorSx}
+        anchorY={anchorSy}
+        showLeader={showLeader}
+        geometry={geometry}
+        measureText={measureText}
+        lineWidth={lineWidth}
+      />
       {/* Прозрачная область захвата для перетаскивания выноски */}
       {editable && !locked && (
         <>
@@ -212,6 +214,7 @@ export default function AnnotationsLayer({
   layerSettings,
   onUpdate,
   onBeforeEdit,
+  measureText = null,
 }) {
   if (!annotations?.length || !onUpdate) return null
   return (
@@ -233,6 +236,8 @@ export default function AnnotationsLayer({
             locked={locked}
             onUpdate={onUpdate}
             onBeforeEdit={onBeforeEdit}
+            measureText={measureText}
+            lineWidth={getLayerLabelLineWidth(layerType, layerSettings)}
           />
         )
       })}

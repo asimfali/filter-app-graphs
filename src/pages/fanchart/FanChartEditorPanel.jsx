@@ -18,7 +18,7 @@ import ChartInfoModal from '../../components/fanchart/ChartInfoModal'
 import CurveNameModal from '../../components/fanchart/CurveNameModal'
 import { selectionApi } from '../../api/selection'
 import { getPrimaryAxes } from './chartMath'
-import { ensureCurveLabel, getCurveLabelPlaceholder } from './chartConfig'
+import { ensureCurveLabel, getCurveLabelPlaceholder, isCurveLabelPlacement } from './chartConfig'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
 import {
   imageDataToObjectUrl,
@@ -43,6 +43,11 @@ export default function FanChartEditorPanel({ editor }) {
   const [traceBackgroundUrl, setTraceBackgroundUrl] = useState(null)
   const [exporting, setExporting] = useState(null)
   const [exportError, setExportError] = useState(null)
+  const [layoutScope, setLayoutScope] = useState('all')
+  const [layoutRequest, setLayoutRequest] = useState({
+    id: null, scope: 'all', includeManual: false,
+  })
+  const [showLayoutAllConfirm, setShowLayoutAllConfirm] = useState(false)
   const cachedOcrItems = editor.backgroundImage ? getCachedOcr(editor.backgroundImage) : []
 
   const getChartSvg = () => editor.chartBoxRef?.current?.querySelector('svg') || null
@@ -205,6 +210,24 @@ export default function FanChartEditorPanel({ editor }) {
     : null
   const { xAxis: primaryXAxis, yAxis: primaryYAxis } = getPrimaryAxes(editor.axes)
   const primaryScaleType = primaryYAxis?.scale_type ?? primaryXAxis?.scale_type ?? 'log'
+  const isLayerVisible = (type) => editor.layerSettings?.layers?.[type]?.visible !== false
+  const hasLayoutCandidates = Boolean(
+    (editor.chartData || []).some(c => (
+      c?.label && c.points?.length && isLayerVisible(c.curve_type)
+    ))
+    || (editor.annotations || []).some(a => (
+      a?.kind !== 'curve_label'
+      && String(a?.text ?? '').trim()
+      && isLayerVisible(a.layer_type ?? 'PRESSURE')
+    )),
+  )
+  const requestAutoLayout = ({ scope = layoutScope, includeManual = false } = {}) => {
+    setLayoutRequest(prev => ({
+      id: (prev?.id ?? 0) + 1,
+      scope,
+      includeManual,
+    }))
+  }
 
   const handleAxisApply = (updates) => {
     if (updates.axes) editor.setAxes(updates.axes)
@@ -455,7 +478,9 @@ export default function FanChartEditorPanel({ editor }) {
 
                 <div className="space-y-2">
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                    Выноски{editor.annotations.length ? ` (${editor.annotations.length})` : ''}
+                    Выноски{editor.annotations.filter(a => !isCurveLabelPlacement(a)).length
+                      ? ` (${editor.annotations.filter(a => !isCurveLabelPlacement(a)).length})`
+                      : ''}
                   </div>
                   <AnnotationsPanel
                     annotations={editor.annotations}
@@ -463,6 +488,12 @@ export default function FanChartEditorPanel({ editor }) {
                     onAdd={() => editor.addAnnotation()}
                     onUpdate={editor.updateAnnotation}
                     onDelete={editor.deleteAnnotation}
+                    onAutoLayout={(scope) => requestAutoLayout({ scope })}
+                    layoutScope={layoutScope}
+                    onLayoutScopeChange={setLayoutScope}
+                    onLayoutAll={() => setShowLayoutAllConfirm(true)}
+                    onSetManual={editor.setAnnotationManual}
+                    layoutDisabled={!hasLayoutCandidates}
                   />
                 </div>
               </div>
@@ -651,6 +682,8 @@ export default function FanChartEditorPanel({ editor }) {
                   annotationsEditable
                   onUpdateAnnotation={(id, patch) => editor.updateAnnotation(id, patch, { record: false })}
                   onCurveLabelMove={editor.updateCurveLabelPosition}
+                  layoutRequest={layoutRequest}
+                  onLayoutApply={editor.applyLabelLayout}
                   onBeforeEdit={editor.recordHistory}
                   onDuplicateCurve={editor.handleDuplicateCurve}
                   onCurveCopied={(copy) => {
@@ -696,6 +729,17 @@ export default function FanChartEditorPanel({ editor }) {
                     editor.handleSave()
                   }}
                   onCancel={() => editor.setShowSaveConfirm(false)}
+                />
+              )}
+              {showLayoutAllConfirm && (
+                <ConfirmModal
+                  message="Разложить все подписи заново? Позиции, закреплённые вручную, будут перезаписаны."
+                  danger={false}
+                  onConfirm={() => {
+                    setShowLayoutAllConfirm(false)
+                    requestAutoLayout({ scope: 'all', includeManual: true })
+                  }}
+                  onCancel={() => setShowLayoutAllConfirm(false)}
                 />
               )}
 
