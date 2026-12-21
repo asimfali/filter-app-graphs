@@ -45,7 +45,7 @@ export default function FanChartEditorPanel({ editor }) {
   const [exportError, setExportError] = useState(null)
   const [layoutScope, setLayoutScope] = useState('all')
   const [layoutRequest, setLayoutRequest] = useState({
-    id: null, scope: 'all', includeManual: false,
+    id: null, scope: 'all', includeManual: false, recordHistory: true,
   })
   const [showLayoutAllConfirm, setShowLayoutAllConfirm] = useState(false)
   const cachedOcrItems = editor.backgroundImage ? getCachedOcr(editor.backgroundImage) : []
@@ -221,12 +221,25 @@ export default function FanChartEditorPanel({ editor }) {
       && isLayerVisible(a.layer_type ?? 'PRESSURE')
     )),
   )
-  const requestAutoLayout = ({ scope = layoutScope, includeManual = false } = {}) => {
+  const hasManualAnnotations = Boolean(
+    (editor.annotations || []).some(a => a && a.manual !== false),
+  )
+  const requestAutoLayout = ({
+    scope = layoutScope,
+    includeManual = false,
+    recordHistory = true,
+  } = {}) => {
     setLayoutRequest(prev => ({
       id: (prev?.id ?? 0) + 1,
       scope,
       includeManual,
+      recordHistory,
     }))
+  }
+  const handleResetManual = () => {
+    const reset = editor.resetManualAnnotations?.()
+    if (reset === false) return
+    requestAutoLayout({ scope: 'all', includeManual: false, recordHistory: false })
   }
 
   const handleAxisApply = (updates) => {
@@ -493,6 +506,8 @@ export default function FanChartEditorPanel({ editor }) {
                     onLayoutScopeChange={setLayoutScope}
                     onLayoutAll={() => setShowLayoutAllConfirm(true)}
                     onSetManual={editor.setAnnotationManual}
+                    onResetManual={handleResetManual}
+                    hasManual={hasManualAnnotations}
                     layoutDisabled={!hasLayoutCandidates}
                   />
                 </div>

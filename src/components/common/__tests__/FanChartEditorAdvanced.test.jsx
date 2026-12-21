@@ -540,6 +540,7 @@ describe('FanChartEditor — выноски', () => {
     })
     expect(onLayoutApply).toHaveBeenCalledTimes(1)
     const placements = onLayoutApply.mock.calls[0][0]
+    expect(onLayoutApply.mock.calls[0][1]).toEqual({ recordHistory: true })
     expect(placements.some(p => p.kind === 'annotation' && p.id === 'autoAnn')).toBe(true)
     expect(placements.some(p => p.kind === 'annotation' && p.id === 'manualAnn')).toBe(false)
     expect(placements.filter(p => p.kind === 'curve').map(p => p.curveId))

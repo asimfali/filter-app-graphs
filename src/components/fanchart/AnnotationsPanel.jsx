@@ -13,6 +13,8 @@ export default function AnnotationsPanel({
   onLayoutScopeChange,
   onLayoutAll,
   onSetManual,
+  onResetManual,
+  hasManual = false,
   layoutDisabled = false,
 }) {
   const visibleAnnotations = annotations.filter(a => !isCurveLabelPlacement(a))
@@ -58,6 +60,18 @@ export default function AnnotationsPanel({
           >
             Разложить
           </button>
+          {onResetManual && (
+            <button
+              type="button"
+              onClick={onResetManual}
+              disabled={!hasManual || layoutDisabled}
+              data-reset-manual="true"
+              title="Сбросить ручные правки: вернуть подписи и якоря в автораскладку"
+              className="text-[11px] px-2 py-1 rounded border border-amber-300 dark:border-amber-700 text-amber-600 dark:text-amber-400 hover:border-amber-400 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Сброс
+            </button>
+          )}
           {onLayoutAll && (
             <button
               type="button"
