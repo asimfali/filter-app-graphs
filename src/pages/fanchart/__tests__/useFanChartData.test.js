@@ -507,6 +507,44 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.activeLayer).toBe('POWER')
   })
 
+  it('пакетная трассировка создаёт новые кривые в слое и сортирует точки', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart2) })
+    act(() => { result.current.setActiveLayer('POWER') })
+    let ids
+    act(() => {
+      ids = result.current.handleApplyTraceBatch([
+        { points: [{ x: 2, y: 3 }, { x: 1, y: 2 }] },
+        { points: [{ x: 4, y: 5 }, { x: 3, y: 4 }] },
+        { points: [], error: 'Не удалось построить путь по подложке' },
+      ])
+    })
+    expect(ids).toHaveLength(2)
+    expect(result.current.chartData).toHaveLength(2)
+    expect(result.current.chartData.every(c => c.curve_type === 'POWER')).toBe(true)
+    expect(result.current.chartData.map(c => c.label)).toEqual(['Nу=1 кВт', 'Nу=2 кВт'])
+    expect(result.current.chartData[0].points.map(p => p.x)).toEqual([1, 2])
+    expect(result.current.chartData[1].interpolation).toBe('spline')
+    expect(result.current.activeCurveId).toBeNull()
+  })
+
+  it('клики в пакетном режиме наполняют пакетные якоря, а не одиночные', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    act(() => {
+      result.current.setTraceMode(true)
+      result.current.setTraceBatchMode(true)
+    })
+    act(() => {
+      result.current.handleTraceClick({ x: 1, y: 2 })
+      result.current.handleTraceClick({ x: 3, y: 4 })
+    })
+    expect(result.current.traceBatchAnchors).toEqual([{ x: 1, y: 2 }, { x: 3, y: 4 }])
+    expect(result.current.traceAnchors).toEqual([])
+    act(() => { result.current.setTraceMode(false) })
+    expect(result.current.traceBatchMode).toBe(false)
+    expect(result.current.traceBatchAnchors).toEqual([])
+  })
+
   it('смена слоя сбрасывает активную кривую из другого слоя', async () => {
     const { result } = renderHook(() => useFanChartData())
     await act(async () => { await result.current.handleSelectChart(chart1) })

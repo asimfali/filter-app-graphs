@@ -282,6 +282,27 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(pt.y).toBeGreaterThan(0)
     vi.restoreAllMocks()
   })
+
+  it('рисует все якоря и предпросмотры пакетной трассировки', () => {
+    const { container } = setup({
+      traceMode: true,
+      traceAnchors: [],
+      traceBatchAnchors: [
+        { x: 2, y: 10 }, { x: 8, y: 60 },
+        { x: 3, y: 15 }, { x: 7, y: 50 },
+      ],
+      traceBatchPreview: [
+        { points: [{ x: 2, y: 10 }, { x: 5, y: 30 }, { x: 8, y: 60 }], error: null },
+        { points: [{ x: 3, y: 15 }, { x: 7, y: 50 }], error: null },
+      ],
+    })
+    expect(container.querySelectorAll('path.visx-linepath')).toHaveLength(2)
+    const text = container.textContent
+    expect(text).toContain('1н')
+    expect(text).toContain('1к')
+    expect(text).toContain('2н')
+    expect(text).toContain('2к')
+  })
 })
 
 describe('FanChartEditor — привязка к сетке', () => {
