@@ -4,6 +4,7 @@ import { D_RATIO_COLORS } from './constants'
 
 export default function useCombinedFanChart() {
   const [combinedProduct, setCombinedProduct] = useState('')
+  const [combinedValueIds, setCombinedValueIds] = useState([])
   const [combinedCurves, setCombinedCurves] = useState([])
   const [combinedDomain, setCombinedDomain] = useState(null)
   const [combinedLoading, setCombinedLoading] = useState(false)
@@ -22,10 +23,14 @@ export default function useCombinedFanChart() {
     ? [...selectedCurves, ...(combinedNetworkCurve ? [combinedNetworkCurve] : [])]
     : allCombinedCurves
 
-  const handleCombinedSearch = async () => {
-    if (!combinedProduct.trim()) return
+  const handleCombinedSearch = async ({ valueIds = combinedValueIds } = {}) => {
+    const product = combinedProduct.trim()
+    const selectedIds = Array.isArray(valueIds) ? valueIds : []
+    if (!product && !selectedIds.length) return
     setCombinedLoading(true)
-    const { ok, data } = await selectionApi.fanChartCombined(combinedProduct.trim())
+    const { ok, data } = selectedIds.length
+      ? await selectionApi.fanChartCombined(product, selectedIds)
+      : await selectionApi.fanChartCombined(product)
     if (ok && data.success) {
       // Строим colorMap: d_ratio → цвет
       const ratios = [...new Set(data.data.charts.map(c => c.d_ratio))].sort((a, b) => a - b)
@@ -56,6 +61,23 @@ export default function useCombinedFanChart() {
       })
     }
     setCombinedLoading(false)
+  }
+
+  const handleCombinedFilterChange = async (nextIds) => {
+    const ids = Array.isArray(nextIds) ? nextIds : []
+    setCombinedValueIds(ids)
+    if (combinedProduct.trim() || ids.length) {
+      await handleCombinedSearch({ valueIds: ids })
+    }
+  }
+
+  const handleCombinedReset = () => {
+    setCombinedProduct('')
+    setCombinedValueIds([])
+    setCombinedCurves([])
+    setCombinedDomain(null)
+    setSelectedCurves(null)
+    setSelectionPoints(null)
   }
 
   const buildSelectionCurves = (selectionData) => {
@@ -110,6 +132,7 @@ export default function useCombinedFanChart() {
 
   return {
     combinedProduct, setCombinedProduct,
+    combinedValueIds,
     combinedCurves,
     combinedDomain,
     combinedLoading,
@@ -121,6 +144,8 @@ export default function useCombinedFanChart() {
     lastSelection,
     displayCurves,
     handleCombinedSearch,
+    handleCombinedFilterChange,
+    handleCombinedReset,
     handleSelection,
   }
 }

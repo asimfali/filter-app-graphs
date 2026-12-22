@@ -75,7 +75,7 @@ function AppInner() {
       </CenteredMessage>
     );
   } else {
-    body = <FanChartPage />;
+    body = <FanChartPage user={user} />;
   }
 
   return (
