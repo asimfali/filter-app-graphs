@@ -1,4 +1,6 @@
+/* eslint-disable react/prop-types */
 import { useState } from 'react'
+import { can, PERM } from 'portal-core'
 import { selectionApi } from '../../api/selection'
 import useFanChartData from './useFanChartData'
 import useCombinedFanChart from './useCombinedFanChart'
@@ -6,11 +8,16 @@ import FanChartEditorPanel from './FanChartEditorPanel'
 import CombinedTab from './CombinedTab'
 import ConfirmModal from '../../components/common/ConfirmModal'
 import UnsavedChangesModal from '../../components/fanchart/UnsavedChangesModal'
+import useFilterOptions from './useFilterOptions'
 
-export default function FanChartPage() {
+export default function FanChartPage({ user = null }) {
   const [activeTab, setActiveTab] = useState('editor')
   const editor = useFanChartData()
   const combined = useCombinedFanChart()
+  const { filterOptions, filterOptionsLoading, reloadFilterOptions } = useFilterOptions()
+  const canWriteFilters = !user
+    || can(user, 'page.graph.write')
+    || can(user, PERM.PAGE_GRAPH_READ)
 
   const handleCurveClick = (curveId) => {
     // Найти chart по curve_id среди selectedCurves
@@ -85,11 +92,19 @@ export default function FanChartPage() {
           combined={combined}
           editorSelectedChart={editor.selectedChart}
           onCurveClick={handleCurveClick}
+          filterOptions={filterOptions}
+          filterOptionsLoading={filterOptionsLoading}
         />
       )}
 
       {activeTab === 'editor' && (
-        <FanChartEditorPanel editor={editor} />
+        <FanChartEditorPanel
+          editor={editor}
+          canWrite={canWriteFilters}
+          filterOptions={filterOptions}
+          filterOptionsLoading={filterOptionsLoading}
+          reloadFilterOptions={reloadFilterOptions}
+        />
       )}
 
       {editor.chartData !== null && editor.selectedChart

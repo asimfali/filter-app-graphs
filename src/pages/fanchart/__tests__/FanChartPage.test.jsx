@@ -13,6 +13,9 @@ vi.mock('../../../api/selection', () => ({
         fanChartOperatingPoint: vi.fn(),
         fanChartCombined: vi.fn(),
         fanChartSelect: vi.fn(),
+        fanChartFilterOptions: vi.fn(),
+        fanChartAddFilter: vi.fn(),
+        fanChartRemoveFilter: vi.fn(),
     },
 }));
 vi.mock('../../../components/common/FanChartEditor', () => ({
@@ -416,3 +419,56 @@ describe('FanChartPage — пустой график и легенда', () => {
         expect(screen.getByText('КПД')).toBeInTheDocument();
     });
 });
+
+describe('FanChartPage — фильтры-теги по осям', () => {
+    const filterAxes = [{
+        id: 1, name: 'Серия', code: 'TYPE',
+        values: [{ id: 10, value: 'ВКП' }, { id: 11, value: 'ВКК' }],
+    }];
+    const filterTag = {
+        id: 5,
+        axis: { id: 1, name: 'Серия', code: 'TYPE' },
+        values: [{ id: 10, value: 'ВКП' }],
+        is_exclude: false,
+        label: 'Серия ∈ [ВКП]',
+    };
+
+    it('на «Все графики» выбирает графики по чипам-тегам без текста', async () => {
+        const user = userEvent.setup();
+        selectionApi.fanChartFilterOptions.mockResolvedValue(ok({ success: true, axes: filterAxes }));
+        selectionApi.fanChartCombined.mockResolvedValue(ok({
+            success: true,
+            data: {
+                charts: [{
+                    product_external_id: 'ВКП-1', d_ratio: 1.0,
+                    curves: [{ id: 1, label: 'c1', points: [{ x: 1, y: 2 }] }],
+                }],
+                x_domain: [0.3, 2], y_domain: [60, 1000], scale_type: 'log',
+            },
+        }));
+        render(<FanChartPage user={{ permissions: ['page.graph.read'] }} />);
+        await user.click(screen.getByText('Все графики'));
+        const chip = await screen.findByRole('button', { name: 'ВКП' });
+        await user.click(chip);
+
+        await waitFor(() => expect(selectionApi.fanChartCombined).toHaveBeenCalledWith('', [10]));
+        expect(await screen.findByText('1 кривых давления')).toBeInTheDocument();
+    });
+
+    it('в списке редактора фильтрует графики по тегам и показывает чипы на карточках', async () => {
+        const user = userEvent.setup();
+        selectionApi.fanChartFilterOptions.mockResolvedValue(ok({ success: true, axes: filterAxes }));
+        const taggedChart = {
+            ...listItemWithCurves,
+            filters: [filterTag],
+        };
+        selectionApi.fanCharts.mockResolvedValue(ok({ success: true, results: [taggedChart] }));
+        render(<FanChartPage user={{ permissions: ['page.graph.read'] }} />);
+
+        expect(await screen.findByText('Серия: ВКП')).toBeInTheDocument();
+        const chip = await screen.findByRole('button', { name: 'ВКП' });
+        await user.click(chip);
+        await waitFor(() => expect(selectionApi.fanCharts).toHaveBeenCalledWith('', [10]));
+    });
+});
+

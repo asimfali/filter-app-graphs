@@ -1,7 +1,15 @@
+/* eslint-disable react/prop-types */
 import FanChartEditor from '../../components/common/FanChartEditor'
 import NetworkCurvePanel from '../../components/fanchart/NetworkCurvePanel'
+import TagFilterPanel from '../../components/fanchart/TagFilterPanel'
 
-export default function CombinedTab({ combined, editorSelectedChart, onCurveClick }) {
+export default function CombinedTab({
+  combined,
+  editorSelectedChart,
+  onCurveClick,
+  filterOptions = [],
+  filterOptionsLoading = false,
+}) {
   const combinedWidth = window.innerWidth - 80
   const combinedHeight = window.innerHeight - 280
 
@@ -12,17 +20,25 @@ export default function CombinedTab({ combined, editorSelectedChart, onCurveClic
           value={combined.combinedProduct}
           onChange={e => combined.setCombinedProduct(e.target.value)}
           onKeyDown={e => e.key === 'Enter' && combined.handleCombinedSearch()}
-          placeholder="Серия, напр. ВЦ 4-70"
+          placeholder="Серия, напр. ВЦ 4-70 (или выберите теги ниже)"
           className="flex-1 text-sm rounded-lg border border-gray-200 dark:border-gray-700
                    bg-white dark:bg-neutral-900 text-gray-900 dark:text-white
                    px-4 py-2 focus:outline-none focus:border-blue-500"
         />
-        <button onClick={combined.handleCombinedSearch} disabled={combined.combinedLoading}
+        <button onClick={() => combined.handleCombinedSearch()} disabled={combined.combinedLoading}
           className="text-sm bg-blue-600 hover:bg-blue-700 text-white
                    px-4 py-2 rounded-lg disabled:opacity-50 transition-colors">
           {combined.combinedLoading ? '...' : 'Показать'}
         </button>
       </div>
+
+      <TagFilterPanel
+        axes={filterOptions}
+        selectedValueIds={combined.combinedValueIds}
+        onChange={combined.handleCombinedFilterChange}
+        loading={filterOptionsLoading}
+        title="Фильтр графиков по осям"
+      />
 
       {combined.combinedDomain && (
         <div className="space-y-3">

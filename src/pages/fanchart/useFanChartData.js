@@ -20,6 +20,11 @@ import {
   getPrimaryAxes,
 } from './chartMath'
 import { getGlobalLayerSettings, loadStoredLayerSettings, saveStoredLayerSettings } from './layerSettingsStorage'
+import {
+  mergeChartFilter,
+  normalizeChartFilters,
+  removeChartFilter,
+} from './filterTags'
 
 function cloneJson(value) {
   return JSON.parse(JSON.stringify(value))
@@ -158,6 +163,7 @@ function loadImageDimensions(url) {
 
 export default function useFanChartData() {
   const [productId, setProductId] = useState('')
+  const [filterValueIds, setFilterValueIds] = useState([])
   const [charts, setCharts] = useState([])
   const [isRecentList, setIsRecentList] = useState(false)
   const chartsRequestSeq = useRef(0)
@@ -223,7 +229,11 @@ export default function useFanChartData() {
         const res = await selectionApi.fanCharts()
         if (seq !== chartsRequestSeq.current || !res?.ok) return
         const data = res.data
-        const list = Array.isArray(data) ? data : (data?.results ?? [])
+        const rawList = Array.isArray(data) ? data : (data?.results ?? [])
+        const list = rawList.map(chart => ({
+          ...chart,
+          filters: normalizeChartFilters(chart.filters),
+        }))
         setCharts(sortRecentCharts(list).slice(0, 10))
         setIsRecentList(true)
       } catch {
@@ -496,17 +506,25 @@ export default function useFanChartData() {
     await performSearch()
   }
 
-  const performSearch = async () => {
-    const query = productId.trim()
+  const performSearch = async ({ product = productId, valueIds = filterValueIds } = {}) => {
+    const query = String(product ?? '').trim()
+    const selectedIds = Array.isArray(valueIds) ? valueIds : []
+    const hasFilter = selectedIds.length > 0
     const seq = ++chartsRequestSeq.current
     setLoading(true)
     try {
-      const res = await selectionApi.fanCharts(query)
+      const res = hasFilter
+        ? await selectionApi.fanCharts(query, selectedIds)
+        : await selectionApi.fanCharts(query)
       if (seq !== chartsRequestSeq.current) return
       const ok = res?.ok
       const data = res?.data
-      const list = ok ? (Array.isArray(data) ? data : data.results ?? []) : []
-      if (query) {
+      const rawList = ok ? (Array.isArray(data) ? data : data.results ?? []) : []
+      const list = rawList.map(chart => ({
+        ...chart,
+        filters: normalizeChartFilters(chart.filters),
+      }))
+      if (query || hasFilter) {
         setCharts(list)
         setIsRecentList(false)
       } else {
@@ -526,6 +544,35 @@ export default function useFanChartData() {
     setActiveCurveId(null)
     resetChartExtras()
     setHistory({ past: [], future: [] })
+  }
+
+  const applyFilterValueIds = async (nextIds) => {
+    const run = async () => {
+      setFilterValueIds(nextIds)
+      await performSearch({ valueIds: nextIds })
+    }
+    if (dirtyRef.current) {
+      setPendingDirtyAction({
+        action: run,
+        message: 'Сохранить изменения перед новым поиском? Несохранённые изменения будут потеряны.',
+      })
+      return
+    }
+    await run()
+  }
+
+  const toggleFilterValue = async (valueId) => {
+    const key = String(valueId)
+    const exists = filterValueIds.some(id => String(id) === key)
+    const next = exists
+      ? filterValueIds.filter(id => String(id) !== key)
+      : [...filterValueIds, valueId]
+    await applyFilterValueIds(next)
+  }
+
+  const clearFilterValues = async () => {
+    if (!filterValueIds.length) return
+    await applyFilterValueIds([])
   }
 
   const loadChart = async (chart) => {
@@ -550,6 +597,7 @@ export default function useFanChartData() {
 
       setSelectedChart({
         ...chart,
+        filters: normalizeChartFilters(chart.filters),
         xDomain,
         yDomain,
         scaleType: chart.scale_type ?? chart.scaleType,
@@ -580,6 +628,7 @@ export default function useFanChartData() {
 
       const chartWithDomains = {
         ...data,
+        filters: normalizeChartFilters(data.filters),
         xDomain,
         yDomain,
         scaleType: data.scale_type,
@@ -1525,10 +1574,60 @@ export default function useFanChartData() {
     return savedOk
   }
 
+  const filterErrorText = (res, fallback) => {
+    const err = res?.data?.error
+    if (typeof err === 'string' && err) return err
+    if (err && typeof err === 'object') return err.message || fallback
+    return res?.data?.message || fallback
+  }
+
+  const handleAttachFilter = async (filter) => {
+    const chart = selectedChart
+    if (!chart?.id || String(chart.id).startsWith('new_')) {
+      return { ok: false, error: 'Сначала сохраните график' }
+    }
+    if (!filter?.id) return { ok: false, error: 'Фильтр не выбран' }
+    const res = await selectionApi.fanChartAddFilter(chart.id, filter.id)
+    if (!res?.ok || res.data?.success === false) {
+      return { ok: false, error: filterErrorText(res, 'Не удалось привязать фильтр') }
+    }
+    const attached = res.data?.filter ?? filter
+    setSelectedChart(prev => (
+      prev ? { ...prev, filters: mergeChartFilter(prev.filters, attached) } : prev
+    ))
+    setCharts(prev => prev.map(c => (
+      String(c.id) === String(chart.id)
+        ? { ...c, filters: mergeChartFilter(c.filters, attached) }
+        : c
+    )))
+    return { ok: true, filter: attached }
+  }
+
+  const handleRemoveFilter = async (filterId) => {
+    const chart = selectedChart
+    if (!chart?.id || String(chart.id).startsWith('new_')) {
+      return { ok: false, error: 'График ещё не сохранён' }
+    }
+    const res = await selectionApi.fanChartRemoveFilter(chart.id, filterId)
+    if (!res?.ok || res.data?.success === false) {
+      return { ok: false, error: filterErrorText(res, 'Не удалось убрать фильтр') }
+    }
+    setSelectedChart(prev => (
+      prev ? { ...prev, filters: removeChartFilter(prev.filters, filterId) } : prev
+    ))
+    setCharts(prev => prev.map(c => (
+      String(c.id) === String(chart.id)
+        ? { ...c, filters: removeChartFilter(c.filters, filterId) }
+        : c
+    )))
+    return { ok: true }
+  }
+
   const handleChartCreated = (chart) => {
-    setCharts(prev => [...prev, chart])
+    const withFilters = { ...chart, filters: normalizeChartFilters(chart.filters) }
+    setCharts(prev => [...prev, withFilters])
     setShowCreateChart(false)
-    handleSelectChart(chart)
+    handleSelectChart(withFilters)
   }
 
   const handleCurveAdded = (curve) => {
@@ -1664,6 +1763,7 @@ export default function useFanChartData() {
 
   return {
     productId, setProductId,
+    filterValueIds, toggleFilterValue, clearFilterValues, applyFilterValueIds,
     charts, setCharts, isRecentList,
     selectedChart, setSelectedChart,
     chartData, setChartData,
@@ -1686,6 +1786,7 @@ export default function useFanChartData() {
     handleSelectChart,
     handleSave,
     handleChartCreated,
+    handleAttachFilter, handleRemoveFilter,
     handleCurvesChange,
     handleAddPoint,
     handleCurveAdded,

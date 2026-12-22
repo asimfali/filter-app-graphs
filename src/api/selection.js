@@ -6,13 +6,53 @@ import { apiFetch } from 'portal-core';
 
 const BASE = '/api/v1/selection';
 
+function buildQuery(params) {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+        if (value == null || value === '') return;
+        if (Array.isArray(value)) {
+            if (value.length) search.set(key, value.join(','));
+        } else {
+            search.set(key, String(value));
+        }
+    });
+    const qs = search.toString();
+    return qs ? `?${qs}` : '';
+}
+
 export const selectionApi = {
-    async fanCharts(productExternalId = '') {
-        const url = productExternalId
-            ? `${BASE}/fan-charts/?product=${encodeURIComponent(productExternalId)}`
-            : `${BASE}/fan-charts/`
-        const res = await apiFetch(url)
-        return { ok: res.ok, data: await res.json() }
+    async fanCharts(productExternalId = '', valueIds = null) {
+        const qs = buildQuery({
+            product: productExternalId,
+            value_ids: Array.isArray(valueIds) && valueIds.length ? valueIds : null,
+        });
+        const res = await apiFetch(`${BASE}/fan-charts/${qs}`);
+        return { ok: res.ok, data: await res.json() };
+    },
+
+    async fanChartFilterOptions() {
+        const res = await apiFetch(`${BASE}/fan-charts/filter-options/`);
+        return { ok: res.ok, data: await res.json() };
+    },
+
+    async fanChartFilters(chartId) {
+        const res = await apiFetch(`${BASE}/fan-charts/${chartId}/filters/`);
+        return { ok: res.ok, data: await res.json() };
+    },
+
+    async fanChartAddFilter(chartId, filterId) {
+        const res = await apiFetch(`${BASE}/fan-charts/${chartId}/filters/`, {
+            method: 'POST',
+            body: JSON.stringify({ filter_id: filterId }),
+        });
+        return { ok: res.ok, data: await res.json() };
+    },
+
+    async fanChartRemoveFilter(chartId, filterId) {
+        const res = await apiFetch(`${BASE}/fan-charts/${chartId}/filters/${filterId}/`, {
+            method: 'DELETE',
+        });
+        return { ok: res.ok, data: res.status !== 204 ? await res.json() : {} };
     },
 
     async fanChartDetail(chartId) {
@@ -46,8 +86,12 @@ export const selectionApi = {
         return { ok: res.ok, data: await res.json() };
     },
 
-    async fanChartCombined(product) {
-        const res = await apiFetch(`${BASE}/fan-charts/combined/?product=${encodeURIComponent(product)}`);
+    async fanChartCombined(product = '', valueIds = null) {
+        const qs = buildQuery({
+            product,
+            value_ids: Array.isArray(valueIds) && valueIds.length ? valueIds : null,
+        });
+        const res = await apiFetch(`${BASE}/fan-charts/combined/${qs}`);
         return { ok: res.ok, data: await res.json() };
     },
 

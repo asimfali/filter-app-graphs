@@ -15,10 +15,13 @@ import TracingPanel from '../../components/fanchart/TracingPanel'
 import PointInspector from '../../components/fanchart/PointInspector'
 import DuplicateChartModal from '../../components/fanchart/DuplicateChartModal'
 import ChartInfoModal from '../../components/fanchart/ChartInfoModal'
+import ChartFiltersPanel from '../../components/fanchart/ChartFiltersPanel'
+import TagFilterPanel from '../../components/fanchart/TagFilterPanel'
 import CurveNameModal from '../../components/fanchart/CurveNameModal'
 import { selectionApi } from '../../api/selection'
 import { getPrimaryAxes } from './chartMath'
 import { ensureCurveLabel, getCurveLabelPlaceholder, isCurveLabelPlacement } from './chartConfig'
+import { filterChipLabel, normalizeChartFilters } from './filterTags'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
 import {
   imageDataToObjectUrl,
@@ -31,7 +34,13 @@ import {
   safeExportFileName,
 } from './exportChart'
 
-export default function FanChartEditorPanel({ editor }) {
+export default function FanChartEditorPanel({
+  editor,
+  canWrite = false,
+  filterOptions = [],
+  filterOptionsLoading = false,
+  reloadFilterOptions = null,
+}) {
   const [showDuplicate, setShowDuplicate] = useState(false)
   const [showChartInfo, setShowChartInfo] = useState(false)
   const [namingCurveId, setNamingCurveId] = useState(null)
@@ -314,6 +323,17 @@ export default function FanChartEditorPanel({ editor }) {
         </button>
       </div>
 
+      {(filterOptions.length > 0 || filterOptionsLoading || editor.filterValueIds.length > 0) && (
+        <TagFilterPanel
+          axes={filterOptions}
+          selectedValueIds={editor.filterValueIds}
+          onChange={(next) => editor.applyFilterValueIds(next)}
+          loading={filterOptionsLoading}
+          title="Фильтр графиков по осям"
+          className="mt-2"
+        />
+      )}
+
       <div ref={editor.containerRef}
         className="mt-3 flex gap-4 items-start h-[calc(100vh-230px)] min-h-[560px]">
         {/* Список графиков */}
@@ -343,6 +363,27 @@ export default function FanChartEditorPanel({ editor }) {
                   <div className="text-xs text-gray-400 mt-0.5">t = {chart.temperature}°C</div>
                   {chart.source_page && (
                     <div className="text-xs text-gray-400">стр. {chart.source_page}</div>
+                  )}
+                  {normalizeChartFilters(chart.filters).length > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {normalizeChartFilters(chart.filters).slice(0, 2).map(f => (
+                        <span
+                          key={String(f.id)}
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] border truncate max-w-full
+                            ${f.is_exclude
+                              ? 'bg-red-50 dark:bg-red-950 border-red-200 dark:border-red-800 text-red-600 dark:text-red-300'
+                              : 'bg-blue-50 dark:bg-blue-950 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-300'
+                            }`}
+                        >
+                          {filterChipLabel(f)}
+                        </span>
+                      ))}
+                      {normalizeChartFilters(chart.filters).length > 2 && (
+                        <span className="text-[10px] text-gray-400">
+                          +{normalizeChartFilters(chart.filters).length - 2}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </button>
               ))}
@@ -384,6 +425,27 @@ export default function FanChartEditorPanel({ editor }) {
               )}
 
               <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
+                <div className="space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                    Фильтры графика
+                  </div>
+                  <ChartFiltersPanel
+                    chartId={editor.selectedChart?.id}
+                    filters={editor.selectedChart?.filters || []}
+                    canWrite={canWrite}
+                    onAttach={async (filter) => {
+                      const res = await editor.handleAttachFilter(filter)
+                      if (res?.ok) reloadFilterOptions?.()
+                      return res
+                    }}
+                    onRemove={async (filterId) => {
+                      const res = await editor.handleRemoveFilter(filterId)
+                      if (res?.ok) reloadFilterOptions?.()
+                      return res
+                    }}
+                  />
+                </div>
+
                 {editor.showAxisSettings && (
                   <div className="space-y-2">
                     <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
@@ -820,7 +882,10 @@ export default function FanChartEditorPanel({ editor }) {
           loading={editor.duplicating}
           onConfirm={async (payload) => {
             const res = await editor.handleDuplicateChart(payload)
-            if (res.ok) setShowDuplicate(false)
+            if (res.ok) {
+              setShowDuplicate(false)
+              reloadFilterOptions?.()
+            }
             return res
           }}
           onClose={() => setShowDuplicate(false)}

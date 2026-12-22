@@ -15,6 +15,9 @@ vi.mock('../../../api/selection', () => ({
     fanChartDuplicate: vi.fn(),
     fanChartUploadBackground: vi.fn(),
     fanChartDeleteBackground: vi.fn(),
+    fanChartFilterOptions: vi.fn(),
+    fanChartAddFilter: vi.fn(),
+    fanChartRemoveFilter: vi.fn(),
   },
 }))
 
@@ -707,3 +710,49 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.charts.find(c => String(c.id) === '77')?.curves).toBeUndefined()
   })
 })
+
+describe('useFanChartData — фильтры-теги графика', () => {
+  const tag = {
+    id: 5,
+    axis: { id: 1, name: 'Серия', code: 'TYPE' },
+    values: [{ id: 10, value: 'ВКП' }],
+    is_exclude: false,
+    label: 'Серия ∈ [ВКП]',
+  }
+
+  it('привязывает и убирает фильтр, обновляя selectedChart и список', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart({ ...chart1, filters: [] }) })
+    selectionApi.fanChartAddFilter.mockResolvedValue(ok({ success: true, filter: tag }))
+    let res
+    await act(async () => { res = await result.current.handleAttachFilter(tag) })
+    expect(res.ok).toBe(true)
+    expect(result.current.selectedChart.filters).toHaveLength(1)
+    expect(result.current.selectedChart.filters[0].id).toBe(5)
+
+    selectionApi.fanChartRemoveFilter.mockResolvedValue(ok({ success: true }))
+    await act(async () => { res = await result.current.handleRemoveFilter(5) })
+    expect(res.ok).toBe(true)
+    expect(result.current.selectedChart.filters).toEqual([])
+  })
+
+  it('не привязывает фильтр к несохранённому графику', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart({ ...chart1, id: 'new_1' }) })
+    let res
+    await act(async () => { res = await result.current.handleAttachFilter(tag) })
+    expect(res.ok).toBe(false)
+    expect(selectionApi.fanChartAddFilter).not.toHaveBeenCalled()
+  })
+
+  it('applyFilterValueIds ищет графики с value_ids и сбрасывает выбранный график', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    selectionApi.fanCharts.mockResolvedValue(ok({ success: true, results: [{ ...chart2, filters: [] }] }))
+    await act(async () => { await result.current.applyFilterValueIds([10]) })
+    expect(selectionApi.fanCharts).toHaveBeenCalledWith('', [10])
+    expect(result.current.filterValueIds).toEqual([10])
+    expect(result.current.isRecentList).toBe(false)
+    expect(result.current.selectedChart).toBeNull()
+  })
+});
+
