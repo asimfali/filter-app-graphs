@@ -1,9 +1,9 @@
 /* eslint-disable react/prop-types */
-import { filterTicks, formatTick, generateTicks, isXAxis } from '../../pages/fanchart/chartMath'
+import { filterTicks, formatTick, generateAxisTicks, isXAxis } from '../../pages/fanchart/chartMath'
 
 function TicksForAxis({ axis, scale, domain }) {
   const ticks = filterTicks(
-    generateTicks(domain[0], domain[1], axis.scale_type, isXAxis(axis) ? 10 : 8),
+    generateAxisTicks(axis, domain[0], domain[1], isXAxis(axis) ? 10 : 8),
     scale,
     isXAxis(axis) ? 28 : 18,
   )

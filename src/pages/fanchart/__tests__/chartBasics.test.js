@@ -23,12 +23,15 @@ import {
   calibrationImageTransform,
   createViewScales,
   dataToPixel,
+  generateAxisTicks,
+  generateManualStepTicks,
   getLayerAxes,
   getPrimaryAxes,
   imagePixelToLayerData,
   panView,
   pixelToData,
   resolveAnnotationAnchor,
+  splitAxisGridTicks,
   splitGridTicks,
   zoomAtPoint,
 } from '../chartMath'
@@ -417,5 +420,178 @@ describe('chartMath — производные оси', () => {
     expect(v.domains.y_t40[1]).toBeCloseTo(v.domains.y[1] * k, 5)
     expect(v.domains.x_pdv[0]).toBeCloseTo(v.domains.x[0] ** 2, 5)
     expect(v.domains.x_pdv[1]).toBeCloseTo(v.domains.x[1] ** 2, 5)
+  })
+})
+
+describe('chartMath — кусочно-заданная шкала', () => {
+  const rawCalibration = {
+    version: 2,
+    image_width: 100,
+    image_height: 100,
+    plot_px: { left: 0, right: 100, top: 0, bottom: 100 },
+    x: { scale_type: 'linear', lower_value: 0, next_value: 10, next_px: 50 },
+    y: {
+      scale_type: 'piecewise',
+      lower_value: 200,
+      break_value: 400,
+      break_px: 90,
+      next_value: 1000,
+      next_px: 40,
+      low_scale_type: 'linear',
+      high_scale_type: 'log',
+    },
+  }
+
+  it('нормализует кусочную калибровку и переводит пиксели туда-обратно', () => {
+    const cal = normalizeCalibration(rawCalibration)
+    expect(cal).not.toBeNull()
+    expect(cal.y.scale_type).toBe('piecewise')
+    expect(cal.y.segments).toHaveLength(2)
+    expect(pixelToData(100, cal.y)).toBeCloseTo(200, 5)
+    expect(pixelToData(90, cal.y)).toBeCloseTo(400, 5)
+    expect(pixelToData(95, cal.y)).toBeCloseTo(300, 5)
+    expect(pixelToData(40, cal.y)).toBeCloseTo(1000, 5)
+    for (const value of [250, 400, 700, 1000]) {
+      expect(dataToPixel(value, cal.y)).toBeCloseTo(
+        value <= 400 ? 100 - (value - 200) / 20 : 90 - 50 * Math.log10(value / 400) / Math.log10(1000 / 400),
+        5,
+      )
+      const px = dataToPixel(value, cal.y)
+      expect(pixelToData(px, cal.y)).toBeCloseTo(value, 5)
+    }
+    // Некорректный порядок линий/значений отклоняется.
+    expect(normalizeCalibration({
+      ...rawCalibration,
+      y: { ...rawCalibration.y, break_value: 100 },
+    })).toBeNull()
+    expect(normalizeCalibration({
+      ...rawCalibration,
+      y: { ...rawCalibration.y, next_px: 95 },
+    })).toBeNull()
+  })
+
+  it('строит шкалу оси с изломом и считает тики по участкам', () => {
+    const yMax = pixelToData(0, normalizeCalibration(rawCalibration).y)
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10 },
+        {
+          id: 'y', orientation: 'left', scale_type: 'piecewise', min: 200, max: yMax,
+          piecewise: {
+            break_value: 400,
+            break_fraction: 0.1,
+            low_scale_type: 'linear',
+            high_scale_type: 'log',
+          },
+        },
+      ],
+    })
+    const v = createViewScales(axes, 100, 100, { k: 1, x0: 0, y0: 0 })
+    expect(v.scales.y(200)).toBeCloseTo(100, 5)
+    expect(v.scales.y(400)).toBeCloseTo(90, 5)
+    expect(v.scales.y(1000)).toBeCloseTo(40, 5)
+    expect(v.scales.y(yMax)).toBeCloseTo(0, 5)
+    expect(v.scales.y.invert(95)).toBeCloseTo(300, 5)
+    expect(v.domains.y[0]).toBeCloseTo(200, 5)
+    expect(v.domains.y[1]).toBeCloseTo(yMax, 5)
+
+    const yAxis = axes.items.find(a => a.id === 'y')
+    const ticks = generateAxisTicks(yAxis, 200, yMax, 8)
+    expect(ticks).toContain(200)
+    expect(ticks).toContain(400)
+    expect(ticks).toContain(1000)
+    const grid = splitAxisGridTicks(ticks, yAxis)
+    expect(grid.major).toContain(200)
+    expect(grid.major.length + grid.minor.length).toBe(ticks.length)
+
+    // Кусочная калибровка даёт два фрагмента фона.
+    const cal = normalizeCalibration(rawCalibration)
+    const xScale = createViewScales(axes, 100, 100, { k: 1, x0: 0, y0: 0 }).scales.x
+    const transform = calibrationImageTransform(cal, xScale, v.scales.y)
+    expect(transform.segments).toHaveLength(2)
+    expect(transform.segments.map(s => s.clip.y).sort((a, b) => a - b)).toEqual([0, 90])
+  })
+
+  it('сглаживает аспект по области графика для кусочной шкалы', () => {
+    const cal = normalizeCalibration({
+      ...rawCalibration,
+      image_width: 200,
+      plot_px: { left: 0, right: 200, top: 0, bottom: 100 },
+    })
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10 },
+        {
+          id: 'y', orientation: 'left', scale_type: 'piecewise', min: 200, max: 2500,
+          piecewise: { break_value: 400, break_fraction: 0.1, low_scale_type: 'linear', high_scale_type: 'log' },
+        },
+      ],
+    })
+    expect(calibrationAspectRatio(cal, axes.items[0], axes.items[1])).toBeCloseTo(2, 5)
+  })
+})
+
+describe('chartMath — ручная шкала min/шаг/max', () => {
+  const manualCalibration = {
+    version: 2,
+    image_width: 100,
+    image_height: 100,
+    plot_px: { left: 0, right: 100, top: 0, bottom: 100 },
+    x: { manual: true, scale_type: 'linear', lower_value: 0, upper_value: 10, step_value: 2 },
+    y: { manual: true, scale_type: 'log', lower_value: 200, upper_value: 2500, step_value: 2 },
+  }
+
+  it('нормализует ручную калибровку и переводит пиксели туда-обратно', () => {
+    const cal = normalizeCalibration(manualCalibration)
+    expect(cal).not.toBeNull()
+    expect(cal.x.manual).toBe(true)
+    expect(cal.y.manual).toBe(true)
+    expect(pixelToData(0, cal.x)).toBeCloseTo(0, 5)
+    expect(pixelToData(100, cal.x)).toBeCloseTo(10, 5)
+    expect(pixelToData(100, cal.y)).toBeCloseTo(200, 5)
+    expect(pixelToData(0, cal.y)).toBeCloseTo(2500, 5)
+    const px = dataToPixel(400, cal.y)
+    expect(pixelToData(px, cal.y)).toBeCloseTo(400, 5)
+    expect(px).toBeCloseTo(
+      100 - 100 * Math.log10(400 / 200) / Math.log10(2500 / 200), 5,
+    )
+    expect(normalizeCalibration({
+      ...manualCalibration,
+      y: { ...manualCalibration.y, step_value: 1 },
+    })).toBeNull()
+    expect(normalizeCalibration({
+      ...manualCalibration,
+      x: { ...manualCalibration.x, step_value: 0 },
+    })).toBeNull()
+    expect(normalizeCalibration({
+      ...manualCalibration,
+      x: { ...manualCalibration.x, lower_value: 20 },
+    })).toBeNull()
+  })
+
+  it('строит тики по ручному шагу для лог и линейной шкалы', () => {
+    expect(generateManualStepTicks(200, 2500, 'log', 2)).toEqual([200, 400, 800, 1600])
+    expect(generateManualStepTicks(200, 1000, 'linear', 200)).toEqual([200, 400, 600, 800, 1000])
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10, step_value: 2 },
+        { id: 'y', orientation: 'left', scale_type: 'log', min: 200, max: 2500, step_value: 2 },
+      ],
+    })
+    const xAxis = axes.items.find(a => a.id === 'x')
+    const yAxis = axes.items.find(a => a.id === 'y')
+    expect(xAxis.step_value).toBe(2)
+    expect(yAxis.step_value).toBe(2)
+    expect(generateAxisTicks(yAxis, 200, 2500, 8)).toEqual([200, 400, 800, 1600])
+    expect(splitAxisGridTicks([200, 400, 800, 1600], yAxis)).toEqual({
+      major: [200, 400, 800, 1600], minor: [],
+    })
+    const v = createViewScales(axes, 100, 100, { k: 1, x0: 0, y0: 0 })
+    expect(v.scales.y(200)).toBeCloseTo(100, 5)
+    expect(v.scales.y(2500)).toBeCloseTo(0, 5)
+    expect(v.scales.y.invert(50)).toBeCloseTo(200 * Math.sqrt(2500 / 200), 5)
   })
 })

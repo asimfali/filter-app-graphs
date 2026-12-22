@@ -307,8 +307,27 @@ export function normalizeAxes(raw, fallback = {}) {
       : 'left'
     const isX = X_ORIENTATIONS.includes(orientation)
     const fallbackAxis = isX ? base.items[0] : base.items[1]
-    const scaleType = normalizeScaleType(item.scale_type, fallbackAxis.scale_type)
-    const [min, max] = normalizeDomain(item.min, item.max, scaleType, fallbackAxis.min, fallbackAxis.max)
+    const piecewiseRaw = item.piecewise && typeof item.piecewise === 'object' ? item.piecewise : null
+    const wantsPiecewise = item.scale_type === 'piecewise' || Boolean(piecewiseRaw)
+    const rawScaleType = wantsPiecewise
+      ? normalizeScaleType(piecewiseRaw?.high_scale_type, fallbackAxis.scale_type)
+      : normalizeScaleType(item.scale_type, fallbackAxis.scale_type)
+    const [min, max] = normalizeDomain(item.min, item.max, rawScaleType, fallbackAxis.min, fallbackAxis.max)
+    let piecewise = null
+    if (wantsPiecewise && piecewiseRaw) {
+      const breakValue = Number(piecewiseRaw.break_value)
+      const breakFraction = Number(piecewiseRaw.break_fraction)
+      if (Number.isFinite(breakValue) && Number.isFinite(breakFraction)
+        && breakFraction > 0 && breakFraction < 1) {
+        piecewise = {
+          break_value: breakValue,
+          break_fraction: breakFraction,
+          low_scale_type: normalizeScaleType(piecewiseRaw.low_scale_type, 'linear'),
+          high_scale_type: normalizeScaleType(piecewiseRaw.high_scale_type, fallbackAxis.scale_type),
+        }
+      }
+    }
+    const scaleType = piecewise ? 'piecewise' : rawScaleType
     const derivedRaw = item.derived && typeof item.derived === 'object' ? item.derived : null
     let derived = null
     if (derivedRaw && typeof derivedRaw.formula === 'string' && derivedRaw.formula.trim()) {
@@ -324,6 +343,7 @@ export function normalizeAxes(raw, fallback = {}) {
     }
     const temperature = toNumberOrNull(item.temperature)
       ?? toNumberOrNull(derivedRaw?.params?.t)
+    const stepValueRaw = toNumberOrNull(item.step_value)
     const normalizedItem = {
       id,
       orientation,
@@ -338,6 +358,10 @@ export function normalizeAxes(raw, fallback = {}) {
       color: typeof item.color === 'string' ? item.color : undefined,
     }
     if (derived) normalizedItem.derived = derived
+    if (piecewise) normalizedItem.piecewise = piecewise
+    if (!piecewise && stepValueRaw != null && stepValueRaw > 0) {
+      normalizedItem.step_value = stepValueRaw
+    }
     items.push(normalizedItem)
   }
 
@@ -372,7 +396,9 @@ export function normalizeAxes(raw, fallback = {}) {
       continue
     }
     axis.derived.base_axis = baseId
-    axis.scale_type = baseAxis.scale_type
+    axis.scale_type = baseAxis.scale_type === 'piecewise'
+      ? (baseAxis.piecewise?.high_scale_type ?? 'log')
+      : baseAxis.scale_type
     const transform = createDerivedTransform(axis, baseAxis)
     if (transform && !transform.error) {
       axis.min = transform.min
@@ -477,8 +503,97 @@ function normalizePlotPx(rawPlot, imageWidth, imageHeight, fallback) {
   return { left, right, top, bottom }
 }
 
+function pixelToDataAxis(px, axis) {
+  if (!axis) return null
+  if (axis.scale_type === 'piecewise' && Array.isArray(axis.segments) && axis.segments.length === 2) {
+    const low = axis.segments[0]
+    const breakPx = low.refs[1].px
+    const lowStartPx = low.refs[0].px
+    const useLow = breakPx >= lowStartPx ? px <= breakPx : px >= breakPx
+    const seg = useLow ? low : axis.segments[1]
+    return pixelToDataRaw(px, seg.refs, seg.scale_type)
+  }
+  return pixelToDataRaw(px, axis.refs, axis.scale_type)
+}
+
+function parsePiecewiseAxis(rawAxis, axisName, plot) {
+  const lower = numOr(rawAxis.lower_value, NaN)
+  const breakValue = numOr(rawAxis.break_value, NaN)
+  const breakPx = numOr(rawAxis.break_px, NaN)
+  const next = numOr(rawAxis.next_value, NaN)
+  const nextPx = numOr(rawAxis.next_px, NaN)
+  if ([lower, breakValue, breakPx, next, nextPx].some(v => !Number.isFinite(v))) return null
+  if (!(lower < breakValue && breakValue < next)) return null
+  const lowType = normalizeScaleType(rawAxis.low_scale_type, 'linear')
+  const highType = normalizeScaleType(rawAxis.high_scale_type, 'log')
+  if (lowType === 'log' && (lower <= 0 || breakValue <= 0)) return null
+  if (highType === 'log' && (breakValue <= 0 || next <= 0)) return null
+  const isX = axisName === 'x'
+  if (isX) {
+    if (!(plot.left < breakPx && breakPx < nextPx && nextPx < plot.right)) return null
+  } else if (!(plot.top < nextPx && nextPx < breakPx && breakPx < plot.bottom)) {
+    return null
+  }
+  const lowRefs = isX
+    ? [
+      { px: plot.left, value: lower },
+      { px: breakPx, value: breakValue },
+    ]
+    : [
+      { px: plot.bottom, value: lower },
+      { px: breakPx, value: breakValue },
+    ]
+  const highRefs = [
+    { px: breakPx, value: breakValue },
+    { px: nextPx, value: next },
+  ]
+  return {
+    scale_type: 'piecewise',
+    lower_value: lower,
+    break_value: breakValue,
+    break_px: breakPx,
+    next_value: next,
+    next_px: nextPx,
+    low_scale_type: lowType,
+    high_scale_type: highType,
+    segments: [
+      { scale_type: lowType, refs: lowRefs },
+      { scale_type: highType, refs: highRefs },
+    ],
+  }
+}
+
+function parseManualAxis(rawAxis, axisName, plot) {
+  const scaleType = normalizeScaleType(rawAxis.scale_type, 'log')
+  const lower = numOr(rawAxis.lower_value, NaN)
+  const upper = numOr(rawAxis.upper_value, NaN)
+  const step = numOr(rawAxis.step_value, NaN)
+  if (!Number.isFinite(lower) || !Number.isFinite(upper) || !Number.isFinite(step)) return null
+  if (!(lower < upper) || !(step > 0)) return null
+  if (scaleType === 'log' && (lower <= 0 || upper <= 0 || step <= 1)) return null
+  const refs = axisName === 'x'
+    ? [
+      { px: plot.left, value: lower },
+      { px: plot.right, value: upper },
+    ]
+    : [
+      { px: plot.top, value: upper },
+      { px: plot.bottom, value: lower },
+    ]
+  return {
+    manual: true,
+    scale_type: scaleType,
+    lower_value: lower,
+    upper_value: upper,
+    step_value: step,
+    refs,
+  }
+}
+
 function parseV2Axis(rawAxis, axisName, plot, fallbackScale = 'log') {
   if (!rawAxis || typeof rawAxis !== 'object') return null
+  if (rawAxis.manual) return parseManualAxis(rawAxis, axisName, plot)
+  if (rawAxis.scale_type === 'piecewise') return parsePiecewiseAxis(rawAxis, axisName, plot)
   const scaleType = normalizeScaleType(rawAxis.scale_type, fallbackScale)
   let lower = numOr(rawAxis.lower_value, NaN)
   let next = numOr(rawAxis.next_value, NaN)
@@ -557,8 +672,8 @@ export function normalizeCalibration(raw) {
     const x = parseV2Axis(raw.x, 'x', plot_px)
     const y = parseV2Axis(raw.y, 'y', plot_px)
     if (!x || !y) return null
-    const xMax = pixelToDataRaw(plot_px.right, x.refs, x.scale_type)
-    const yMax = pixelToDataRaw(plot_px.top, y.refs, y.scale_type)
+    const xMax = pixelToDataAxis(plot_px.right, x)
+    const yMax = pixelToDataAxis(plot_px.top, y)
     if (!Number.isFinite(xMax) || !Number.isFinite(yMax) || xMax <= x.lower_value || yMax <= y.lower_value) {
       return null
     }
@@ -621,30 +736,58 @@ export function createDefaultCalibration(imageWidth, imageHeight, axes) {
     ?? axes?.items?.find(a => a.orientation === 'left' || a.orientation === 'right')
   if (!xAxis || !yAxis) return null
 
-  // По умолчанию: внешние линии по краям картинки, третья линия — посередине.
-  const left = 0
+  const lower = 0
   const right = imageWidth
   const top = 0
   const bottom = imageHeight
-  const xNextPx = imageWidth / 2
-  const yNextPx = imageHeight / 2
+  const buildAxis = (axis, isX) => {
+    const size = isX ? imageWidth : imageHeight
+    const min = axis.min
+    const max = axis.max
+    if (axis.scale_type === 'piecewise' && axis.piecewise) {
+      const fraction = Number(axis.piecewise.break_fraction)
+      const breakValue = Number(axis.piecewise.break_value)
+      if (fraction > 0 && fraction < 1 && breakValue > min && breakValue < max) {
+        const breakPx = isX ? fraction * size : size * (1 - fraction)
+        const nextPx = isX ? (breakPx + size) / 2 : breakPx / 2
+        const highType = axis.piecewise.high_scale_type === 'log' ? 'log' : 'linear'
+        return {
+          scale_type: 'piecewise',
+          lower_value: min,
+          break_value: breakValue,
+          break_px: breakPx,
+          next_value: midValue(breakValue, max, highType),
+          next_px: nextPx,
+          low_scale_type: axis.piecewise.low_scale_type === 'log' ? 'log' : 'linear',
+          high_scale_type: highType,
+        }
+      }
+    }
+    const scaleType = axis.scale_type === 'log' ? 'log' : 'linear'
+    const step = Number(axis.step_value)
+    if (Number.isFinite(step) && step > 0 && !(scaleType === 'log' && step <= 1)) {
+      return {
+        manual: true,
+        scale_type: scaleType,
+        lower_value: min,
+        upper_value: max,
+        step_value: step,
+      }
+    }
+    return {
+      scale_type: scaleType,
+      lower_value: min,
+      next_value: midValue(min, max, scaleType),
+      next_px: size / 2,
+    }
+  }
   return normalizeCalibration({
     version: 2,
     image_width: imageWidth,
     image_height: imageHeight,
-    plot_px: { left, right, top, bottom },
-    x: {
-      scale_type: xAxis.scale_type,
-      lower_value: xAxis.min,
-      next_value: midValue(xAxis.min, xAxis.max, xAxis.scale_type),
-      next_px: xNextPx,
-    },
-    y: {
-      scale_type: yAxis.scale_type,
-      lower_value: yAxis.min,
-      next_value: midValue(yAxis.min, yAxis.max, yAxis.scale_type),
-      next_px: yNextPx,
-    },
+    plot_px: { left: lower, right, top, bottom },
+    x: buildAxis(xAxis, true),
+    y: buildAxis(yAxis, false),
     rotation: 0,
   })
 }

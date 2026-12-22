@@ -52,6 +52,78 @@ export function buildScale(scaleType, domain, range, { clamp = true } = {}) {
     : scaleLinear({ domain: [a, b], range, clamp })
 }
 
+function uniformAxisScaleType(axis) {
+  if (axis?.scale_type !== 'piecewise') return axis?.scale_type ?? 'log'
+  return axis?.piecewise?.high_scale_type === 'log' ? 'log' : 'linear'
+}
+
+export function isPiecewiseAxis(axis) {
+  if (!axis || axis.scale_type !== 'piecewise') return false
+  const p = axis.piecewise
+  if (!p) return false
+  const min = Number(axis.min)
+  const max = Number(axis.max)
+  const br = Number(p.break_value)
+  const f = Number(p.break_fraction)
+  if (![min, max, br, f].every(Number.isFinite)) return false
+  if (!(min < br && br < max) || !(f > 0 && f < 1)) return false
+  if (p.low_scale_type === 'log' && (min <= 0 || br <= 0)) return false
+  if (p.high_scale_type === 'log' && (br <= 0 || max <= 0)) return false
+  return true
+}
+
+function buildPiecewiseAxisScale(axis, innerW, innerH, view) {
+  const isX = isXAxis(axis)
+  const p = axis.piecewise
+  const min = Number(axis.min)
+  const max = Number(axis.max)
+  const br = Number(p.break_value)
+  const f = Number(p.break_fraction)
+  const lowType = p.low_scale_type === 'log' ? 'log' : 'linear'
+  const highType = p.high_scale_type === 'log' ? 'log' : 'linear'
+  const toS = (value) => {
+    if (!Number.isFinite(value)) return NaN
+    if (value <= br) {
+      if (lowType === 'log') {
+        return ((Math.log10(value) - Math.log10(min)) / (Math.log10(br) - Math.log10(min))) * f
+      }
+      return ((value - min) / (br - min)) * f
+    }
+    if (highType === 'log') {
+      return f + ((Math.log10(value) - Math.log10(br)) / (Math.log10(max) - Math.log10(br))) * (1 - f)
+    }
+    return f + ((value - br) / (max - br)) * (1 - f)
+  }
+  const fromS = (s) => {
+    if (s <= f) {
+      const t = s / f
+      if (lowType === 'log') {
+        return 10 ** (Math.log10(min) + t * (Math.log10(br) - Math.log10(min)))
+      }
+      return min + t * (br - min)
+    }
+    const t = (s - f) / (1 - f)
+    if (highType === 'log') {
+      return 10 ** (Math.log10(br) + t * (Math.log10(max) - Math.log10(br)))
+    }
+    return br + t * (max - br)
+  }
+  const v = clampView(view, innerW, innerH)
+  const origin = isX ? v.x0 : v.y0
+  const basePixel = s => (isX ? s * innerW : (1 - s) * innerH)
+  const scale = (value) => {
+    const s = toS(value)
+    if (!Number.isFinite(s)) return NaN
+    return (basePixel(s) - origin) * v.k
+  }
+  scale.invert = (pixel) => {
+    const basePx = origin + pixel / v.k
+    const s = isX ? basePx / innerW : 1 - basePx / innerH
+    return fromS(s)
+  }
+  return scale
+}
+
 export function createBaseScales(axes, innerW, innerH) {
   const scales = {}
   const items = axes?.items ?? []
@@ -61,8 +133,14 @@ export function createBaseScales(axes, innerW, innerH) {
       derivedAxes.push(axis)
       continue
     }
+    if (isPiecewiseAxis(axis)) {
+      scales[axis.id] = buildPiecewiseAxisScale(axis, innerW, innerH, { k: 1, x0: 0, y0: 0 })
+      continue
+    }
     const range = isXAxis(axis) ? [0, innerW] : [innerH, 0]
-    scales[axis.id] = buildScale(axis.scale_type, [axis.min, axis.max], range)
+    scales[axis.id] = buildScale(
+      uniformAxisScaleType(axis), [axis.min, axis.max], range,
+    )
   }
   // Производная ось использует ту же физическую шкалу, что и первичная:
   // пиксель значения v = baseScale(обратный_пересчёт(v)).
@@ -76,7 +154,9 @@ export function createBaseScales(axes, innerW, innerH) {
       scale.invert = pixel => transform.evaluate(baseScale.invert(pixel))
       scales[axis.id] = scale
     } else {
-      scales[axis.id] = buildScale(axis.scale_type, [axis.min, axis.max], range)
+      scales[axis.id] = buildScale(
+        uniformAxisScaleType(axis), [axis.min, axis.max], range,
+      )
     }
   }
   return scales
@@ -136,20 +216,29 @@ export function createViewScales(axes, innerW, innerH, view) {
       derivedAxes.push(axis)
       continue
     }
+    if (isPiecewiseAxis(axis)) {
+      const scale = buildPiecewiseAxisScale(axis, innerW, innerH, v)
+      scales[axis.id] = scale
+      domains[axis.id] = isXAxis(axis)
+        ? [scale.invert(0), scale.invert(innerW)]
+        : [scale.invert(innerH), scale.invert(0)]
+      continue
+    }
     const base = baseScales[axis.id]
     if (!base) continue
+    const axisType = uniformAxisScaleType(axis)
     if (isXAxis(axis)) {
       const min = base.invert(v.x0)
       const max = base.invert(v.x0 + w)
       domains[axis.id] = [min, max]
       // clamp:false — точки вне видимой области уходят за границы поля
       // и обрезаются clipPath, а не «прилипают» к краю и не ломают кривые.
-      scales[axis.id] = buildScale(axis.scale_type, [min, max], [0, innerW], { clamp: false })
+      scales[axis.id] = buildScale(axisType, [min, max], [0, innerW], { clamp: false })
     } else {
       const topVal = base.invert(v.y0)
       const bottomVal = base.invert(v.y0 + h)
       domains[axis.id] = [bottomVal, topVal]
-      scales[axis.id] = buildScale(axis.scale_type, [bottomVal, topVal], [innerH, 0], { clamp: false })
+      scales[axis.id] = buildScale(axisType, [bottomVal, topVal], [innerH, 0], { clamp: false })
     }
   }
 
@@ -169,17 +258,18 @@ export function createViewScales(axes, innerW, innerH, view) {
     }
     // Некорректная производная ось ведёт себя как независимая.
     const range = isXAxis(axis) ? [0, innerW] : [innerH, 0]
-    const fallback = buildScale(axis.scale_type, [axis.min, axis.max], range)
+    const axisType = uniformAxisScaleType(axis)
+    const fallback = buildScale(axisType, [axis.min, axis.max], range)
     if (isXAxis(axis)) {
       const min = fallback.invert(v.x0)
       const max = fallback.invert(v.x0 + w)
       domains[axis.id] = [min, max]
-      scales[axis.id] = buildScale(axis.scale_type, [min, max], [0, innerW], { clamp: false })
+      scales[axis.id] = buildScale(axisType, [min, max], [0, innerW], { clamp: false })
     } else {
       const topVal = fallback.invert(v.y0)
       const bottomVal = fallback.invert(v.y0 + h)
       domains[axis.id] = [bottomVal, topVal]
-      scales[axis.id] = buildScale(axis.scale_type, [bottomVal, topVal], [innerH, 0], { clamp: false })
+      scales[axis.id] = buildScale(axisType, [bottomVal, topVal], [innerH, 0], { clamp: false })
     }
   }
   return { scales, baseScales, domains, view: v }
@@ -252,6 +342,83 @@ export function splitGridTicks(ticks, scaleType) {
   return { major: sorted, minor }
 }
 
+export function generateManualStepTicks(min, max, scaleType, stepValue) {
+  if (!(Number.isFinite(min) && Number.isFinite(max) && min < max)) return []
+  const step = Number(stepValue)
+  if (!(step > 0)) return []
+  const ticks = []
+  let guard = 0
+  if (scaleType === 'log') {
+    if (!(min > 0 && max > 0 && step > 1)) return []
+    let v = min
+    while (v <= max * 1.000001 && guard++ < 200) {
+      ticks.push(+v.toPrecision(10))
+      v *= step
+    }
+    return ticks
+  }
+  let v = min
+  while (v <= max + step * 1e-9 && guard++ < 200) {
+    ticks.push(+v.toPrecision(10))
+    v += step
+  }
+  return ticks
+}
+
+export function generateAxisTicks(axis, min, max, targetCount = 8) {
+  if (!axis || !(min < max)) return generateTicks(min, max, axis?.scale_type ?? 'log', targetCount)
+  if (!isPiecewiseAxis(axis)) {
+    const axisType = uniformAxisScaleType(axis)
+    const step = Number(axis.step_value)
+    if (Number.isFinite(step) && step > 0) {
+      const manualTicks = generateManualStepTicks(min, max, axisType, step)
+      if (manualTicks.length) return manualTicks
+    }
+    return generateTicks(min, max, axisType, targetCount)
+  }
+  const p = axis.piecewise
+  const br = Number(p.break_value)
+  const ticks = []
+  if (min < br) {
+    const end = Math.min(max, br)
+    const count = Math.max(2, Math.round(targetCount * Math.max(0.15, Math.min(0.85, p.break_fraction))))
+    ticks.push(...generateTicks(min, end, p.low_scale_type, count))
+  }
+  if (max > br) {
+    const start = Math.max(min, br)
+    const count = Math.max(2, Math.round(targetCount * Math.max(0.15, Math.min(0.85, 1 - p.break_fraction))))
+    ticks.push(...generateTicks(start, max, p.high_scale_type, count))
+  }
+  return [...new Set(ticks.map(v => +v.toPrecision(10)))].sort((a, b) => a - b)
+}
+
+export function splitAxisGridTicks(ticks, axis) {
+  if (!isPiecewiseAxis(axis)) {
+    const step = Number(axis?.step_value)
+    if (Number.isFinite(step) && step > 0) {
+      return { major: [...(ticks || [])], minor: [] }
+    }
+    return splitGridTicks(ticks, uniformAxisScaleType(axis))
+  }
+  const p = axis.piecewise
+  const br = Number(p.break_value)
+  const major = []
+  const minor = []
+  for (const t of ticks || []) {
+    if (!Number.isFinite(t)) continue
+    if (t <= br && p.low_scale_type !== 'log') {
+      major.push(t)
+    } else if (t >= br && p.high_scale_type !== 'log') {
+      major.push(t)
+    } else if (t > 0) {
+      const exp = Math.log10(t)
+      if (Math.abs(exp - Math.round(exp)) < 1e-6) major.push(t)
+      else minor.push(t)
+    }
+  }
+  return { major, minor }
+}
+
 export function filterTicks(ticks, scale, minPx) {
   if (!ticks?.length) return ticks ?? []
   const result = [ticks[0]]
@@ -281,31 +448,61 @@ export function fromScaleSpace(value, scaleType) {
   return scaleType === 'log' ? 10 ** value : value
 }
 
-export function pixelToData(px, calAxis) {
-  if (!calAxis) return null
-  const [r1, r2] = calAxis.refs
+function calibrationSegments(calAxis) {
+  if (!calAxis) return []
+  if (calAxis.scale_type === 'piecewise'
+    && Array.isArray(calAxis.segments) && calAxis.segments.length === 2) {
+    return calAxis.segments
+  }
+  return [{ scale_type: calAxis.scale_type, refs: calAxis.refs }]
+}
+
+function pixelToDataSegment(px, segment) {
+  if (!segment) return null
+  const [r1, r2] = segment.refs ?? []
   if (!r1 || !r2 || r1.px === r2.px) return null
   const t = (px - r1.px) / (r2.px - r1.px)
-  if (calAxis.scale_type === 'log') {
+  if (segment.scale_type === 'log') {
     if (r1.value <= 0 || r2.value <= 0) return null
-    const v = fromScaleSpace(toScaleSpace(r1.value, 'log') + t * (toScaleSpace(r2.value, 'log') - toScaleSpace(r1.value, 'log')), 'log')
+    const v = 10 ** (Math.log10(r1.value) + t * (Math.log10(r2.value) - Math.log10(r1.value)))
     return Number.isFinite(v) ? v : null
   }
   const v = r1.value + t * (r2.value - r1.value)
   return Number.isFinite(v) ? v : null
 }
 
-export function dataToPixel(value, calAxis) {
-  if (!calAxis) return null
-  const [r1, r2] = calAxis.refs
+function dataToPixelSegment(value, segment) {
+  if (!segment) return null
+  const [r1, r2] = segment.refs ?? []
   if (!r1 || !r2 || r1.value === r2.value) return null
-  if (calAxis.scale_type === 'log' && (r1.value <= 0 || r2.value <= 0 || value <= 0)) return null
-  const v1 = toScaleSpace(r1.value, calAxis.scale_type)
-  const v2 = toScaleSpace(r2.value, calAxis.scale_type)
-  const v = toScaleSpace(value, calAxis.scale_type)
+  if (segment.scale_type === 'log' && (r1.value <= 0 || r2.value <= 0 || value <= 0)) return null
+  const v1 = toScaleSpace(r1.value, segment.scale_type)
+  const v2 = toScaleSpace(r2.value, segment.scale_type)
+  const v = toScaleSpace(value, segment.scale_type)
   const t = (v - v1) / (v2 - v1)
   const px = r1.px + t * (r2.px - r1.px)
   return Number.isFinite(px) ? px : null
+}
+
+export function pixelToData(px, calAxis) {
+  if (!calAxis) return null
+  const segments = calibrationSegments(calAxis)
+  if (!segments.length) return null
+  if (segments.length === 1) return pixelToDataSegment(px, segments[0])
+  const low = segments[0]
+  const breakPx = low.refs[1].px
+  const lowStartPx = low.refs[0].px
+  const useLow = breakPx >= lowStartPx ? px <= breakPx : px >= breakPx
+  return pixelToDataSegment(px, useLow ? low : segments[1])
+}
+
+export function dataToPixel(value, calAxis) {
+  if (!calAxis) return null
+  const segments = calibrationSegments(calAxis)
+  if (!segments.length) return null
+  if (segments.length === 1) return dataToPixelSegment(value, segments[0])
+  const breakValue = segments[0].refs[1].value
+  return dataToPixelSegment(value, value <= breakValue ? segments[0] : segments[1])
 }
 
 /**
@@ -313,26 +510,71 @@ export function dataToPixel(value, calAxis) {
  * SVG-поля (при совпадающих типах шкал калибровки и осей).
  * Возвращает matrix(sx 0 0 sy tx ty).
  */
+function buildCalibrationAxisMap(calAxis, axisScale, isX, imageSize) {
+  const segments = calibrationSegments(calAxis)
+  if (!segments.length) return null
+  const maps = []
+  for (const seg of segments) {
+    const [r1, r2] = seg.refs ?? []
+    if (!r1 || !r2 || r1.px === r2.px) return null
+    const s1 = axisScale(r1.value)
+    const s2 = axisScale(r2.value)
+    if (![s1, s2].every(Number.isFinite)) return null
+    const slope = (s2 - s1) / (r2.px - r1.px)
+    const offset = s1 - slope * r1.px
+    if (![slope, offset].every(Number.isFinite)) return null
+    maps.push({ slope, offset })
+  }
+  let pxRanges
+  if (segments.length > 1) {
+    const breakPx = segments[0].refs[1].px
+    const b = Math.max(0, Math.min(imageSize, breakPx))
+    pxRanges = isX ? [[0, b], [b, imageSize]] : [[b, imageSize], [0, b]]
+  } else {
+    pxRanges = [[0, imageSize]]
+  }
+  return { maps, pxRanges }
+}
+
+function mapRange(range, map) {
+  const a = map.slope * range[0] + map.offset
+  const b = map.slope * range[1] + map.offset
+  return [Math.min(a, b), Math.max(a, b)]
+}
+
 export function calibrationImageTransform(calibration, xScale, yScale) {
   if (!calibration || !xScale || !yScale) return null
   const { x, y, image_width: imgW, image_height: imgH } = calibration
-  const [x1, x2] = x.refs
-  const [y1, y2] = y.refs
-  const sx1 = xScale(x1.value)
-  const sx2 = xScale(x2.value)
-  const sy1 = yScale(y1.value)
-  const sy2 = yScale(y2.value)
-  if (![sx1, sx2, sy1, sy2].every(Number.isFinite)) return null
-  const slopeX = (sx2 - sx1) / (x2.px - x1.px)
-  const tx = sx1 - slopeX * x1.px
-  const slopeY = (sy2 - sy1) / (y2.px - y1.px)
-  const ty = sy1 - slopeY * y1.px
-  if (![slopeX, slopeY, tx, ty].every(Number.isFinite)) return null
-  return {
-    matrix: `matrix(${slopeX} 0 0 ${slopeY} ${tx} ${ty})`,
-    slopeX, slopeY, tx, ty,
-    width: imgW, height: imgH,
+  const xMap = buildCalibrationAxisMap(x, xScale, true, imgW)
+  const yMap = buildCalibrationAxisMap(y, yScale, false, imgH)
+  if (!xMap || !yMap) return null
+  if (xMap.maps.length === 1 && yMap.maps.length === 1) {
+    const sx = xMap.maps[0].slope
+    const sy = yMap.maps[0].slope
+    const tx = xMap.maps[0].offset
+    const ty = yMap.maps[0].offset
+    return {
+      matrix: `matrix(${sx} 0 0 ${sy} ${tx} ${ty})`,
+      slopeX: sx, slopeY: sy, tx, ty,
+      width: imgW, height: imgH,
+    }
   }
+  const segments = []
+  xMap.maps.forEach((xm, xi) => {
+    const xr = mapRange(xMap.pxRanges[xi], xm)
+    yMap.maps.forEach((ym, yi) => {
+      const yr = mapRange(yMap.pxRanges[yi], ym)
+      const w = xr[1] - xr[0]
+      const h = yr[1] - yr[0]
+      if (!(w > 0 && h > 0)) return
+      segments.push({
+        matrix: `matrix(${xm.slope} 0 0 ${ym.slope} ${xm.offset} ${ym.offset})`,
+        clip: { x: xr[0], y: yr[0], w, h },
+        slopeX: xm.slope, slopeY: ym.slope, tx: xm.offset, ty: ym.offset,
+      })
+    })
+  })
+  return { segments, width: imgW, height: imgH }
 }
 
 function logOrLinSpan(a, b, scaleType) {
@@ -348,6 +590,18 @@ function logOrLinSpan(a, b, scaleType) {
  */
 export function calibrationAspectRatio(calibration, xAxis, yAxis) {
   if (!calibration || !xAxis || !yAxis) return null
+  const hasPiecewise = Boolean(
+    xAxis.piecewise || yAxis.piecewise
+    || calibration.x?.scale_type === 'piecewise'
+    || calibration.y?.scale_type === 'piecewise',
+  )
+  if (hasPiecewise) {
+    const plot = calibration.plot_px
+    if (plot && plot.right > plot.left && plot.bottom > plot.top) {
+      return (plot.right - plot.left) / (plot.bottom - plot.top)
+    }
+    return null
+  }
   const spanX = logOrLinSpan(xAxis.min, xAxis.max, xAxis.scale_type)
   const spanY = logOrLinSpan(yAxis.min, yAxis.max, yAxis.scale_type)
   const refSpanX = logOrLinSpan(
@@ -392,9 +646,13 @@ export function getCalibrationAxisValues(calibration) {
   if (!calibration?.x || !calibration?.y || !calibration?.plot_px) return null
   if (calibration.x.lower_value === undefined || calibration.y.lower_value === undefined) return null
   const xMin = calibration.x.lower_value
-  const xMax = pixelToData(calibration.plot_px.right, calibration.x)
+  const xMax = calibration.x.manual
+    ? calibration.x.upper_value
+    : pixelToData(calibration.plot_px.right, calibration.x)
   const yMin = calibration.y.lower_value
-  const yMax = pixelToData(calibration.plot_px.top, calibration.y)
+  const yMax = calibration.y.manual
+    ? calibration.y.upper_value
+    : pixelToData(calibration.plot_px.top, calibration.y)
   if (![xMin, xMax, yMin, yMax].every(Number.isFinite)) return null
   if (!(xMax > xMin && yMax > yMin)) return null
   return { xMin, xMax, yMin, yMax }

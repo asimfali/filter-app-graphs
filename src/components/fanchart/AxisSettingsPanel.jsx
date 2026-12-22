@@ -97,6 +97,48 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
     }))
   }
 
+  const setAxisScaleType = (id, scaleType) => {
+    setAxesConfig(prev => ({
+      ...prev,
+      items: prev.items.map(a => {
+        if (a.id !== id) return a
+        if (scaleType !== 'piecewise') {
+          const next = { ...a, scale_type: scaleType }
+          delete next.piecewise
+          return next
+        }
+        if (a.piecewise) return { ...a, scale_type: 'piecewise' }
+        const min = Number(a.min)
+        const max = Number(a.max)
+        const mid = Number.isFinite(min) && Number.isFinite(max) && min < max
+          ? (scaleType === 'log' && min > 0 && max > 0 ? Math.sqrt(min * max) : (min + max) / 2)
+          : max
+        const next = {
+          ...a,
+          scale_type: 'piecewise',
+          piecewise: {
+            break_value: mid,
+            break_fraction: 0.25,
+            low_scale_type: 'linear',
+            high_scale_type: 'log',
+          },
+        }
+        delete next.step_value
+        return next
+      }),
+    }))
+  }
+
+  const updatePiecewise = (id, patch) => {
+    setAxesConfig(prev => ({
+      ...prev,
+      items: prev.items.map(a => {
+        if (a.id !== id || !a.piecewise) return a
+        return { ...a, piecewise: { ...a.piecewise, ...patch } }
+      }),
+    }))
+  }
+
   const setAxisDerived = (id, enabled) => {
     setAxesConfig(prev => ({
       ...prev,
@@ -113,15 +155,20 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
         }
         const baseId = isXAxis(a) ? prev.primary_x : prev.primary_y
         const baseAxis = prev.items.find(x => x.id === baseId)
-        return {
+        const next = {
           ...a,
-          scale_type: baseAxis?.scale_type ?? a.scale_type,
+          scale_type: baseAxis?.scale_type === 'piecewise'
+            ? (baseAxis.piecewise?.high_scale_type ?? 'log')
+            : (baseAxis?.scale_type ?? a.scale_type),
           temperature: baseAxis?.temperature ?? a.temperature ?? null,
           derived: {
             base_axis: baseId,
             formula: 'x',
           },
         }
+        delete next.piecewise
+        delete next.step_value
+        return next
       }),
     }))
   }
@@ -227,18 +274,22 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
       },
       items: axesConfig.items.map(axis => {
         if (axis.id === axesConfig.primary_x) {
-          return {
+          const nextAxis = {
             ...axis,
             min: xMin, max: xMax, scale_type: xScaleType,
             label: form.xLabel, unit: axis.unit,
           }
+          if (xScaleType !== 'piecewise') delete nextAxis.piecewise
+          return nextAxis
         }
         if (axis.id === axesConfig.primary_y) {
-          return {
+          const nextAxis = {
             ...axis,
             min: yMin, max: yMax, scale_type: yScaleType,
             label: form.yLabel, unit: axis.unit,
           }
+          if (yScaleType !== 'piecewise') delete nextAxis.piecewise
+          return nextAxis
         }
         return axis
       }),
@@ -249,11 +300,26 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
     })
   }
 
-  const validateAxes = (nextAxes) => nextAxes.items.every(a => (
-    Number.isFinite(a.min) && Number.isFinite(a.max)
-    && a.min < a.max
-    && (a.scale_type !== 'log' || (a.min > 0 && a.max > 0))
-  ))
+  const validateAxes = (nextAxes) => nextAxes.items.every(a => {
+    if (!Number.isFinite(a.min) || !Number.isFinite(a.max) || !(a.min < a.max)) return false
+    if (a.scale_type === 'log' && (a.min <= 0 || a.max <= 0)) return false
+    if (a.step_value != null) {
+      const step = Number(a.step_value)
+      if (!(step > 0)) return false
+      if (a.scale_type === 'log' && step <= 1) return false
+    }
+    if (a.scale_type === 'piecewise') {
+      const p = a.piecewise
+      if (!p) return false
+      const br = Number(p.break_value)
+      const f = Number(p.break_fraction)
+      if (!(br > a.min && br < a.max)) return false
+      if (!(f > 0 && f < 1)) return false
+      if (p.low_scale_type === 'log' && (a.min <= 0 || br <= 0)) return false
+      if (p.high_scale_type === 'log' && (br <= 0 || a.max <= 0)) return false
+    }
+    return true
+  })
 
   const parseForm = () => {
     const xMin = parseLocaleNumber(form.xMin)
@@ -452,6 +518,11 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
         <div className="space-y-1">
           <label className="text-xs text-gray-500 dark:text-gray-400">Шкала X</label>
           <div className="flex gap-1">
+            {form.xScaleType === 'piecewise' && (
+              <span className="text-xs px-3 py-2 rounded-lg border border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300">
+                Кусочно
+              </span>
+            )}
             {[['log', 'Лог'], ['linear', 'Линейная']].map(([val, label]) => (
               <button key={val} onClick={() => set('xScaleType', val)}
                 className={`text-xs px-3 py-2 rounded-lg border transition-colors
@@ -467,6 +538,11 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
         <div className="space-y-1">
           <label className="text-xs text-gray-500 dark:text-gray-400">Шкала Y</label>
           <div className="flex gap-1">
+            {form.yScaleType === 'piecewise' && (
+              <span className="text-xs px-3 py-2 rounded-lg border border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300">
+                Кусочно
+              </span>
+            )}
             {[['log', 'Лог'], ['linear', 'Линейная']].map(([val, label]) => (
               <button key={val} onClick={() => set('yScaleType', val)}
                 className={`text-xs px-3 py-2 rounded-lg border transition-colors
@@ -639,13 +715,14 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
                   <label className="text-[10px] text-gray-400">Шкала</label>
                   <select
                     value={axis.scale_type}
-                    onChange={e => updateAxis(axis.id, { scale_type: e.target.value })}
+                    onChange={e => setAxisScaleType(axis.id, e.target.value)}
                     disabled={Boolean(axis.derived)}
                     title={axis.derived ? 'Шкала наследуется от основной оси' : undefined}
                     className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 disabled:opacity-50"
                   >
                     <option value="log">Лог</option>
                     <option value="linear">Линейная</option>
+                    {!axis.derived && <option value="piecewise">Кусочно</option>}
                   </select>
                 </div>
                 <div className="space-y-1">
@@ -678,6 +755,17 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
                     />
                   )}
                 </div>
+                {!axis.derived && Number.isFinite(Number(axis.step_value)) && (
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-gray-400">Шаг</label>
+                    <ExactNumberInput
+                      value={Number(axis.step_value)}
+                      step="any"
+                      onCommit={v => updateAxis(axis.id, { step_value: v })}
+                      className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
+                    />
+                  </div>
+                )}
                 <label className="flex items-center gap-1 text-[10px] text-gray-500 pb-1.5">
                   <input
                     type="checkbox"
@@ -723,6 +811,52 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
                     {derivedPreview?.error && (
                       <div className="text-[10px] text-red-600 pb-1.5">{derivedPreview.error}</div>
                     )}
+                  </div>
+                )}
+                {axis.piecewise && (
+                  <div className="w-full flex flex-wrap items-end gap-2 pt-1 border-t border-gray-100 dark:border-neutral-800">
+                    <div className="space-y-1">
+                      <label className="text-[10px] text-gray-400">Излом (значение)</label>
+                      <ExactNumberInput
+                        value={Number.isFinite(Number(axis.piecewise.break_value))
+                          ? Number(axis.piecewise.break_value) : ''}
+                        step="any"
+                        onCommit={v => updatePiecewise(axis.id, { break_value: v })}
+                        className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-24"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] text-gray-400">Доля нижнего участка</label>
+                      <ExactNumberInput
+                        value={Number.isFinite(Number(axis.piecewise.break_fraction))
+                          ? Number(axis.piecewise.break_fraction) : ''}
+                        min={0.01} max={0.99} step="any"
+                        onCommit={v => updatePiecewise(axis.id, { break_fraction: v })}
+                        className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-24"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] text-gray-400">Нижний участок</label>
+                      <select
+                        value={axis.piecewise.low_scale_type || 'linear'}
+                        onChange={e => updatePiecewise(axis.id, { low_scale_type: e.target.value })}
+                        className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5"
+                      >
+                        <option value="linear">Линейный</option>
+                        <option value="log">Лог</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] text-gray-400">Верхний участок</label>
+                      <select
+                        value={axis.piecewise.high_scale_type || 'log'}
+                        onChange={e => updatePiecewise(axis.id, { high_scale_type: e.target.value })}
+                        className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5"
+                      >
+                        <option value="log">Лог</option>
+                        <option value="linear">Линейный</option>
+                      </select>
+                    </div>
                   </div>
                 )}
               </div>
