@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, fireEvent } from '@testing-library/react'
 import FanChartEditor from '../FanChartEditor'
-import { normalizeAxes, normalizeLayerSettings } from '../../../pages/fanchart/chartConfig'
+import { normalizeAxes, normalizeCalibration, normalizeLayerSettings } from '../../../pages/fanchart/chartConfig'
 import { prepareSvgClone } from '../../../pages/fanchart/exportChart'
 
 const axes = normalizeAxes({
@@ -322,6 +322,49 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(container.textContent).toContain('5000')
     expect(container.textContent).toContain('t=20°C')
     expect(container.textContent).toContain('t=400°C')
+  })
+
+  it('рисует подложку с кусочной шкалой двумя фрагментами', () => {
+    const cal = normalizeCalibration({
+      version: 2,
+      image_width: 100,
+      image_height: 100,
+      plot_px: { left: 0, right: 100, top: 0, bottom: 100 },
+      x: { scale_type: 'linear', lower_value: 0, next_value: 10, next_px: 50 },
+      y: {
+        scale_type: 'piecewise',
+        lower_value: 200,
+        break_value: 400,
+        break_px: 90,
+        next_value: 1000,
+        next_px: 40,
+        low_scale_type: 'linear',
+        high_scale_type: 'log',
+      },
+    })
+    const piecewiseAxes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', label: 'Q', scale_type: 'linear', min: 0, max: 10 },
+        {
+          id: 'y', orientation: 'left', label: 'Pv', scale_type: 'piecewise', min: 200,
+          max: 400 * Math.pow(2.5, 1.8),
+          piecewise: {
+            break_value: 400,
+            break_fraction: 0.1,
+            low_scale_type: 'linear',
+            high_scale_type: 'log',
+          },
+        },
+      ],
+    })
+    const { container } = setup({
+      axes: piecewiseAxes,
+      curves: [],
+      backgroundImage: '/media/bg.png',
+      backgroundCalibration: cal,
+    })
+    expect(container.querySelectorAll('image')).toHaveLength(2)
   })
 })
 

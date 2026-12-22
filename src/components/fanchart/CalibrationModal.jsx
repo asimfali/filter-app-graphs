@@ -7,6 +7,7 @@ import {
 } from '../../pages/fanchart/chartConfig'
 import {
   dataToPixel,
+  generateManualStepTicks,
   generateTicks,
   pixelToData,
 } from '../../pages/fanchart/chartMath'
@@ -59,22 +60,61 @@ function NumericField({ label, value, onChange }) {
 function withDerivedRefs(cal) {
   if (!cal) return cal
   const plot = cal.plot_px
+  const withAxis = (axisKey, axis) => {
+    const isX = axisKey === 'x'
+    if (axis.manual) {
+      return {
+        ...axis,
+        refs: isX
+          ? [
+            { px: plot.left, value: axis.lower_value },
+            { px: plot.right, value: axis.upper_value },
+          ]
+          : [
+            { px: plot.top, value: axis.upper_value },
+            { px: plot.bottom, value: axis.lower_value },
+          ],
+      }
+    }
+    if (axis.scale_type === 'piecewise') {
+      const lowRefs = isX
+        ? [
+          { px: plot.left, value: axis.lower_value },
+          { px: axis.break_px, value: axis.break_value },
+        ]
+        : [
+          { px: plot.bottom, value: axis.lower_value },
+          { px: axis.break_px, value: axis.break_value },
+        ]
+      const highRefs = [
+        { px: axis.break_px, value: axis.break_value },
+        { px: axis.next_px, value: axis.next_value },
+      ]
+      return {
+        ...axis,
+        segments: [
+          { scale_type: axis.low_scale_type, refs: lowRefs },
+          { scale_type: axis.high_scale_type, refs: highRefs },
+        ],
+      }
+    }
+    return {
+      ...axis,
+      refs: isX
+        ? [
+          { px: plot.left, value: axis.lower_value },
+          { px: axis.next_px, value: axis.next_value },
+        ]
+        : [
+          { px: axis.next_px, value: axis.next_value },
+          { px: plot.bottom, value: axis.lower_value },
+        ],
+    }
+  }
   return {
     ...cal,
-    x: {
-      ...cal.x,
-      refs: [
-        { px: plot.left, value: cal.x.lower_value },
-        { px: cal.x.next_px, value: cal.x.next_value },
-      ],
-    },
-    y: {
-      ...cal.y,
-      refs: [
-        { px: cal.y.next_px, value: cal.y.next_value },
-        { px: plot.bottom, value: cal.y.lower_value },
-      ],
-    },
+    x: withAxis('x', cal.x),
+    y: withAxis('y', cal.y),
   }
 }
 
@@ -194,9 +234,13 @@ function matchCalibrationLines(cal, candidates) {
   const plot = cal.plot_px
   return {
     xLower: findValueAtLine(candidates, 'x', plot.left, plot),
-    xNext: findValueAtLine(candidates, 'x', cal.x.next_px, plot),
+    xNext: !cal.x.manual && Number.isFinite(Number(cal.x.next_px))
+      ? findValueAtLine(candidates, 'x', cal.x.next_px, plot)
+      : null,
     yLower: findValueAtLine(candidates, 'y', plot.bottom, plot),
-    yNext: findValueAtLine(candidates, 'y', cal.y.next_px, plot),
+    yNext: !cal.y.manual && Number.isFinite(Number(cal.y.next_px))
+      ? findValueAtLine(candidates, 'y', cal.y.next_px, plot)
+      : null,
   }
 }
 
@@ -427,9 +471,10 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
 
   const computed = useMemo(() => {
     if (!cal) return { xMax: null, yMax: null, xStep: null, yStep: null }
-    const xMax = pixelToData(cal.plot_px.right, cal.x)
-    const yMax = pixelToData(cal.plot_px.top, cal.y)
+    const xMax = cal.x.manual ? Number(cal.x.upper_value) : pixelToData(cal.plot_px.right, cal.x)
+    const yMax = cal.y.manual ? Number(cal.y.upper_value) : pixelToData(cal.plot_px.top, cal.y)
     const stepOf = (axis) => {
+      if (axis.manual) return Number(axis.step_value)
       const { lower_value: low, next_value: next, scale_type: st } = axis
       if (st === 'log' && low > 0 && next > 0) return next / low
       return next - low
@@ -447,8 +492,26 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     if (!(computed.xMax > cal.x.lower_value && computed.yMax > cal.y.lower_value)) {
       return { x: [], y: [] }
     }
-    const xTicks = generateTicks(cal.x.lower_value, computed.xMax, cal.x.scale_type, 10)
-    const yTicks = generateTicks(cal.y.lower_value, computed.yMax, cal.y.scale_type, 8)
+    const ticksFor = (axis, min, max, targetCount) => {
+      if (axis.manual) {
+        return generateManualStepTicks(min, max, axis.scale_type, axis.step_value)
+      }
+      if (axis.scale_type !== 'piecewise') {
+        return generateTicks(min, max, axis.scale_type, targetCount)
+      }
+      const br = Number(axis.break_value)
+      if (!Number.isFinite(br)) return []
+      const ticks = []
+      if (min < br) {
+        ticks.push(...generateTicks(min, Math.min(max, br), axis.low_scale_type, Math.max(2, Math.round(targetCount * 0.3))))
+      }
+      if (max > br) {
+        ticks.push(...generateTicks(Math.max(min, br), max, axis.high_scale_type, targetCount))
+      }
+      return [...new Set(ticks.map(v => +v.toPrecision(10)))].sort((a, b) => a - b)
+    }
+    const xTicks = ticksFor(cal.x, cal.x.lower_value, computed.xMax, 10)
+    const yTicks = ticksFor(cal.y, cal.y.lower_value, computed.yMax, 8)
     return {
       x: xTicks.map(v => ({ v, px: dataToPixel(v, cal.x) }))
         .filter(t => t.px != null && t.px >= cal.plot_px.left && t.px <= cal.plot_px.right),
@@ -461,21 +524,25 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     if (!cal || !imagePixels || !(naturalW > 0 && naturalH > 0)) return []
     const warnings = []
     const tol = Math.max(2.5, Math.max(naturalW, naturalH) / 300)
-    const sx = findNearestVerticalLine(imagePixels, cal.x.next_px, naturalW, naturalH)
-    if (sx == null || Math.abs(sx - cal.x.next_px) > tol) {
-      warnings.push(
-        sx == null
-          ? 'Средняя линия X не попала на линию сетки — привязка не сработала.'
-          : `Средняя линия X не совпадает с линией сетки (~${Math.round(Math.abs(sx - cal.x.next_px))} px).`,
-      )
+    if (!cal.x.manual) {
+      const sx = findNearestVerticalLine(imagePixels, cal.x.next_px, naturalW, naturalH)
+      if (sx == null || Math.abs(sx - cal.x.next_px) > tol) {
+        warnings.push(
+          sx == null
+            ? 'Средняя линия X не попала на линию сетки — привязка не сработала.'
+            : `Средняя линия X не совпадает с линией сетки (~${Math.round(Math.abs(sx - cal.x.next_px))} px).`,
+        )
+      }
     }
-    const sy = findNearestHorizontalLine(imagePixels, cal.y.next_px, naturalW, naturalH)
-    if (sy == null || Math.abs(sy - cal.y.next_px) > tol) {
-      warnings.push(
-        sy == null
-          ? 'Средняя линия Y не попала на линию сетки — привязка не сработала.'
-          : `Средняя линия Y не совпадает с линией сетки (~${Math.round(Math.abs(sy - cal.y.next_px))} px).`,
-      )
+    if (!cal.y.manual) {
+      const sy = findNearestHorizontalLine(imagePixels, cal.y.next_px, naturalW, naturalH)
+      if (sy == null || Math.abs(sy - cal.y.next_px) > tol) {
+        warnings.push(
+          sy == null
+            ? 'Средняя линия Y не попала на линию сетки — привязка не сработала.'
+            : `Средняя линия Y не совпадает с линией сетки (~${Math.round(Math.abs(sy - cal.y.next_px))} px).`,
+        )
+      }
     }
     return warnings
   }, [cal, imagePixels, naturalW, naturalH])
@@ -558,10 +625,45 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
   }
 
   const setScaleType = (axis, scaleType) => {
-    setCalWithRefs(prev => ({
-      ...prev,
-      [axis]: { ...prev[axis], scale_type: scaleType },
-    }))
+    setCalWithRefs(prev => {
+      const cfg = { ...prev[axis] }
+      if (scaleType === 'piecewise') {
+        if (cfg.scale_type !== 'piecewise') {
+          const isX = axis === 'x'
+          const anchorPx = isX ? prev.plot_px.left : prev.plot_px.top
+          const farPx = isX ? prev.plot_px.right : prev.plot_px.bottom
+          const currentNextPx = Number.isFinite(Number(cfg.next_px))
+            ? Number(cfg.next_px)
+            : (anchorPx + farPx) / 2
+          const breakPx = Math.max(anchorPx + 4, Math.min(farPx - 4, currentNextPx))
+          const nextPx = isX
+            ? (breakPx + prev.plot_px.right) / 2
+            : (prev.plot_px.top + breakPx) / 2
+          const breakValue = Number.isFinite(Number(cfg.next_value))
+            ? Number(cfg.next_value)
+            : (cfg.lower_value + 1)
+          const delta = Math.abs(breakValue - cfg.lower_value) || 1
+          const nextValue = cfg.scale_type === 'log' && cfg.lower_value > 0 && breakValue > 0
+            ? breakValue * (breakValue / cfg.lower_value)
+            : breakValue + delta
+          return {
+            ...prev,
+            [axis]: {
+              ...cfg,
+              scale_type: 'piecewise',
+              break_value: breakValue,
+              break_px: breakPx,
+              next_value: nextValue,
+              next_px: nextPx,
+              low_scale_type: cfg.scale_type === 'log' ? 'log' : 'linear',
+              high_scale_type: cfg.scale_type === 'log' ? 'log' : 'linear',
+            },
+          }
+        }
+        return { ...prev, [axis]: cfg }
+      }
+      return { ...prev, [axis]: { ...cfg, scale_type: scaleType } }
+    })
   }
 
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v))
@@ -570,14 +672,35 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     setCalWithRefs(prev => {
       const plot = { ...prev.plot_px }
       const x = { ...prev.x }
+      if (x.manual) {
+        if (kind === 'x-left') plot.left = clamp(px, 0, plot.right - 2)
+        else if (kind === 'x-right') plot.right = clamp(px, plot.left + 2, naturalW)
+        else return prev
+        return { ...prev, plot_px: plot, x }
+      }
+      const pw = x.scale_type === 'piecewise'
       if (kind === 'x-left') {
         plot.left = clamp(px, 0, plot.right - 2)
-        x.next_px = clamp(x.next_px, plot.left + 2, plot.right - 2)
+        if (pw) {
+          x.break_px = clamp(x.break_px, plot.left + 2, plot.right - 4)
+          x.next_px = clamp(x.next_px, x.break_px + 2, plot.right - 2)
+        } else {
+          x.next_px = clamp(x.next_px, plot.left + 2, plot.right - 2)
+        }
       } else if (kind === 'x-right') {
         plot.right = clamp(px, plot.left + 2, naturalW)
-        x.next_px = clamp(x.next_px, plot.left + 2, plot.right - 2)
+        if (pw) {
+          x.next_px = clamp(x.next_px, plot.left + 4, plot.right - 2)
+          x.break_px = clamp(x.break_px, plot.left + 2, x.next_px - 2)
+        } else {
+          x.next_px = clamp(x.next_px, plot.left + 2, plot.right - 2)
+        }
+      } else if (kind === 'x-break' && pw) {
+        x.break_px = clamp(px, plot.left + 2, plot.right - 4)
+        x.next_px = clamp(x.next_px, x.break_px + 2, plot.right - 2)
       } else if (kind === 'x-next') {
-        x.next_px = clamp(px, plot.left + 2, plot.right - 2)
+        if (pw) x.next_px = clamp(px, Math.max(plot.left + 4, x.break_px + 2), plot.right - 2)
+        else x.next_px = clamp(px, plot.left + 2, plot.right - 2)
       }
       return { ...prev, plot_px: plot, x }
     })
@@ -587,14 +710,35 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     setCalWithRefs(prev => {
       const plot = { ...prev.plot_px }
       const y = { ...prev.y }
+      if (y.manual) {
+        if (kind === 'y-bottom') plot.bottom = clamp(py, plot.top + 2, naturalH)
+        else if (kind === 'y-top') plot.top = clamp(py, 0, plot.bottom - 2)
+        else return prev
+        return { ...prev, plot_px: plot, y }
+      }
+      const pw = y.scale_type === 'piecewise'
       if (kind === 'y-bottom') {
         plot.bottom = clamp(py, plot.top + 2, naturalH)
-        y.next_px = clamp(y.next_px, plot.top + 2, plot.bottom - 2)
+        if (pw) {
+          y.break_px = clamp(y.break_px, plot.top + 4, plot.bottom - 2)
+          y.next_px = clamp(y.next_px, plot.top + 2, y.break_px - 2)
+        } else {
+          y.next_px = clamp(y.next_px, plot.top + 2, plot.bottom - 2)
+        }
       } else if (kind === 'y-top') {
         plot.top = clamp(py, 0, plot.bottom - 2)
-        y.next_px = clamp(y.next_px, plot.top + 2, plot.bottom - 2)
+        if (pw) {
+          y.next_px = clamp(y.next_px, plot.top + 2, plot.bottom - 4)
+          y.break_px = clamp(y.break_px, y.next_px + 2, plot.bottom - 2)
+        } else {
+          y.next_px = clamp(y.next_px, plot.top + 2, plot.bottom - 2)
+        }
+      } else if (kind === 'y-break' && pw) {
+        y.break_px = clamp(py, plot.top + 4, plot.bottom - 2)
+        y.next_px = clamp(y.next_px, plot.top + 2, y.break_px - 2)
       } else if (kind === 'y-next') {
-        y.next_px = clamp(py, plot.top + 2, plot.bottom - 2)
+        if (pw) y.next_px = clamp(py, plot.top + 2, Math.max(plot.top + 2, y.break_px - 2))
+        else y.next_px = clamp(py, plot.top + 2, plot.bottom - 2)
       }
       return { ...prev, plot_px: plot, y }
     })
@@ -604,19 +748,29 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     if (!ocrItems.length) return
     const fieldMap = {
       'x-left': ['x', 'lower_value'],
+      'x-right': ['x', 'upper_value'],
+      'x-break': ['x', 'break_value'],
       'x-next': ['x', 'next_value'],
       'y-bottom': ['y', 'lower_value'],
+      'y-top': ['y', 'upper_value'],
+      'y-break': ['y', 'break_value'],
       'y-next': ['y', 'next_value'],
     }
     const target = fieldMap[kind]
     if (!target) return
     const prev = calRef.current
     if (!prev) return
-    const cands = buildOcrCandidates(ocrItems, prev.plot_px)
     const side = target[0]
+    const isManualUpper = kind === 'x-right' || kind === 'y-top'
+    if (isManualUpper && !prev[side].manual) return
+    const cands = buildOcrCandidates(ocrItems, prev.plot_px)
     const coord = side === 'x'
-      ? (kind === 'x-left' ? prev.plot_px.left : prev.x.next_px)
-      : (kind === 'y-bottom' ? prev.plot_px.bottom : prev.y.next_px)
+      ? (kind === 'x-left' ? prev.plot_px.left
+        : kind === 'x-right' ? prev.plot_px.right
+          : kind === 'x-break' ? prev.x.break_px : prev.x.next_px)
+      : (kind === 'y-bottom' ? prev.plot_px.bottom
+        : kind === 'y-top' ? prev.plot_px.top
+          : kind === 'y-break' ? prev.y.break_px : prev.y.next_px)
     const value = findValueAtLine(cands, side, coord, prev.plot_px)
     if (value == null) return
     const next = {
@@ -683,7 +837,8 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     if (!normalized) {
       setError(
         'Проверьте калибровку: линии внутри габаритов, значение шага больше нижней границы, '
-        + 'а для логарифмической шкалы — положительные.',
+        + 'для логарифмической шкалы — положительные. Для кусочной шкалы: нижняя < излом < опорная точка, '
+        + 'линии идут по порядку и не совпадают. Для ручной: минимум < максимум, шаг > 0 (для лог — > 1).',
       )
       return
     }
@@ -750,17 +905,33 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     )
   }
 
-  const xLines = [
-    { kind: 'x-left', px: cal.plot_px.left, opacity: 0.55, isStep: false },
-    { kind: 'x-next', px: cal.x.next_px, opacity: 1, isStep: true },
-    { kind: 'x-right', px: cal.plot_px.right, opacity: 0.55, isStep: false },
-  ]
+  const xLines = cal.x.manual
+    ? [
+      { kind: 'x-left', px: cal.plot_px.left, opacity: 0.55, isStep: false },
+      { kind: 'x-right', px: cal.plot_px.right, opacity: 0.55, isStep: false },
+    ]
+    : [
+      { kind: 'x-left', px: cal.plot_px.left, opacity: 0.55, isStep: false },
+      ...(cal.x.scale_type === 'piecewise'
+        ? [{ kind: 'x-break', px: cal.x.break_px, opacity: 1, isStep: true }]
+        : []),
+      { kind: 'x-next', px: cal.x.next_px, opacity: 1, isStep: true },
+      { kind: 'x-right', px: cal.plot_px.right, opacity: 0.55, isStep: false },
+    ]
 
-  const yLines = [
-    { kind: 'y-bottom', px: cal.plot_px.bottom, opacity: 0.55, isStep: false },
-    { kind: 'y-next', px: cal.y.next_px, opacity: 1, isStep: true },
-    { kind: 'y-top', px: cal.plot_px.top, opacity: 0.55, isStep: false },
-  ]
+  const yLines = cal.y.manual
+    ? [
+      { kind: 'y-bottom', px: cal.plot_px.bottom, opacity: 0.55, isStep: false },
+      { kind: 'y-top', px: cal.plot_px.top, opacity: 0.55, isStep: false },
+    ]
+    : [
+      { kind: 'y-bottom', px: cal.plot_px.bottom, opacity: 0.55, isStep: false },
+      ...(cal.y.scale_type === 'piecewise'
+        ? [{ kind: 'y-break', px: cal.y.break_px, opacity: 1, isStep: true }]
+        : []),
+      { kind: 'y-next', px: cal.y.next_px, opacity: 1, isStep: true },
+      { kind: 'y-top', px: cal.plot_px.top, opacity: 0.55, isStep: false },
+    ]
 
   const footerContent = (
     <div className="space-y-2">
@@ -769,14 +940,14 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-medium text-emerald-700 dark:text-emerald-300">X:</span>
             <ValueChip color="green" label="нижн" value={fmt(cal.x.lower_value)} />
-            <ValueChip color="green" label="след" value={fmt(cal.x.next_value)} />
-            <ValueChip color="green" label="верх ≈" value={fmt(computed.xMax)} />
+            <ValueChip color="green" label={cal.x.manual ? 'шаг' : 'след'} value={fmt(cal.x.manual ? cal.x.step_value : cal.x.next_value)} />
+            <ValueChip color="green" label="верх" value={fmt(computed.xMax)} />
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-medium text-blue-700 dark:text-blue-300">Y:</span>
             <ValueChip color="blue" label="нижн" value={fmt(cal.y.lower_value)} />
-            <ValueChip color="blue" label="след" value={fmt(cal.y.next_value)} />
-            <ValueChip color="blue" label="верх ≈" value={fmt(computed.yMax)} />
+            <ValueChip color="blue" label={cal.y.manual ? 'шаг' : 'след'} value={fmt(cal.y.manual ? cal.y.step_value : cal.y.next_value)} />
+            <ValueChip color="blue" label="верх" value={fmt(computed.yMax)} />
           </div>
         </div>
         <div className="flex gap-2">
@@ -854,32 +1025,117 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
                     Ось {isX ? 'X' : 'Y'}
                   </span>
                   <div className="flex gap-1">
-                    {[['log', 'Лог'], ['linear', 'Линейная']].map(([val, label]) => (
-                      <button key={val} type="button"
-                        onClick={() => setScaleType(axis, val)}
-                        className={`text-[11px] px-2 py-1 rounded border transition-colors
-                          ${cfg.scale_type === val
-                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
-                            : 'border-gray-200 dark:border-gray-700 text-gray-500'}`}
-                      >{label}</button>
-                    ))}
+                    {[['log', 'Лог'], ['linear', 'Линейная'], ['piecewise', 'Кусочно'], ['manual', 'Ручная']].map(([val, label]) => {
+                      const isActive = val === 'manual' ? Boolean(cfg.manual) : (!cfg.manual && cfg.scale_type === val)
+                      return (
+                        <button key={val} type="button"
+                          onClick={() => setScaleType(axis, val)}
+                          className={`text-[11px] px-2 py-1 rounded border transition-colors
+                            ${isActive
+                              ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300'
+                              : 'border-gray-200 dark:border-gray-700 text-gray-500'}`}
+                        >{label}</button>
+                      )
+                    })}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-end gap-3">
-                  <NumericField
-                    label="Нижняя граница оси"
-                    value={cfg.lower_value}
-                    onChange={v => setAxisValue(axis, 'lower_value', v)}
-                  />
-                  <NumericField
-                    label="Следующее значение (шаг)"
-                    value={cfg.next_value}
-                    onChange={v => setAxisValue(axis, 'next_value', v)}
-                  />
-                </div>
-                <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                  Шаг: {cfg.scale_type === 'log' ? `×${fmt(step)}` : fmt(step)} · Верхняя граница (авто): {fmt(maxVal)}
-                </div>
+                {cfg.manual ? (
+                  <>
+                    <div className="flex flex-wrap items-end gap-3">
+                      <label className="flex flex-col gap-1 text-[11px] text-gray-500">
+                        Шкала
+                        <select
+                          value={cfg.scale_type === 'linear' ? 'linear' : 'log'}
+                          onChange={e => setAxisValue(axis, 'scale_type', e.target.value)}
+                          className="text-xs rounded border border-gray-200 dark:border-gray-700
+                            bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5"
+                        >
+                          <option value="log">Логарифмическая</option>
+                          <option value="linear">Линейная</option>
+                        </select>
+                      </label>
+                      <NumericField
+                        label="Минимум"
+                        value={cfg.lower_value}
+                        onChange={v => setAxisValue(axis, 'lower_value', v)}
+                      />
+                      <NumericField
+                        label={cfg.scale_type === 'log' ? 'Шаг (×)' : 'Шаг'}
+                        value={cfg.step_value}
+                        onChange={v => setAxisValue(axis, 'step_value', v)}
+                      />
+                      <NumericField
+                        label="Максимум"
+                        value={cfg.upper_value}
+                        onChange={v => setAxisValue(axis, 'upper_value', v)}
+                      />
+                    </div>
+                    <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                      Ручная шкала: минимум привязан к нижней/левой границе поля, максимум — к верхней/правой.
+                      Шаг задаёт только разметку тиков и сетку.
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-end gap-3">
+                      <NumericField
+                        label="Нижняя граница оси"
+                        value={cfg.lower_value}
+                        onChange={v => setAxisValue(axis, 'lower_value', v)}
+                      />
+                      {cfg.scale_type === 'piecewise' && (
+                        <NumericField
+                          label="Излом (значение)"
+                          value={cfg.break_value}
+                          onChange={v => setAxisValue(axis, 'break_value', v)}
+                        />
+                      )}
+                      <NumericField
+                        label={cfg.scale_type === 'piecewise'
+                          ? (isX ? 'Опорная точка правее излома' : 'Опорная точка выше излома')
+                          : 'Следующее значение (шаг)'}
+                        value={cfg.next_value}
+                        onChange={v => setAxisValue(axis, 'next_value', v)}
+                      />
+                    </div>
+                    {cfg.scale_type === 'piecewise' && (
+                      <div className="flex flex-wrap items-end gap-3">
+                        <label className="flex flex-col gap-1 text-[11px] text-gray-500">
+                          Нижний участок
+                          <select
+                            value={cfg.low_scale_type || 'linear'}
+                            onChange={e => setAxisValue(axis, 'low_scale_type', e.target.value)}
+                            className="text-xs rounded border border-gray-200 dark:border-gray-700
+                              bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5"
+                          >
+                            <option value="linear">Линейный</option>
+                            <option value="log">Логарифмический</option>
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-[11px] text-gray-500">
+                          Верхний участок
+                          <select
+                            value={cfg.high_scale_type || 'log'}
+                            onChange={e => setAxisValue(axis, 'high_scale_type', e.target.value)}
+                            className="text-xs rounded border border-gray-200 dark:border-gray-700
+                              bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5"
+                          >
+                            <option value="log">Логарифмический</option>
+                            <option value="linear">Линейный</option>
+                          </select>
+                        </label>
+                        <div className="text-[11px] text-gray-400 pb-1.5">
+                          линия излома: {isX ? 'x' : 'y'} ≈ {fmt(cfg.break_px)} px
+                        </div>
+                      </div>
+                    )}
+                    <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                      {cfg.scale_type === 'piecewise'
+                        ? `Участки: ${cfg.low_scale_type === 'log' ? 'лог' : 'лин'} → ${cfg.high_scale_type === 'log' ? 'лог' : 'лин'} · Верхняя граница (авто): ${fmt(maxVal)}`
+                        : `Шаг: ${cfg.scale_type === 'log' ? `×${fmt(step)}` : fmt(step)} · Верхняя граница (авто): ${fmt(maxVal)}`}
+                    </div>
+                  </>
+                )}
               </div>
             )
           })}

@@ -16,18 +16,18 @@ import {
   LAYER_LABELS,
 } from '../../pages/fanchart/chartConfig'
 import {
-  buildScale,
   calibrationAspectRatio,
   calibrationImageTransform,
   clampToDomain,
   clampView,
   createViewScales,
-  generateTicks,
+  generateAxisTicks,
   getLayerAxes,
   getPrimaryAxes,
   panView,
+  pixelToData,
   resolveAnnotationAnchor,
-  splitGridTicks,
+  splitAxisGridTicks,
   zoomAtPoint,
 } from '../../pages/fanchart/chartMath'
 import {
@@ -292,12 +292,12 @@ export default function FanChartEditor({
     let snappedX = x
     let snappedY = y
     let bestX = 7
-    for (const tick of generateTicks(xAxis.min, xAxis.max, xAxis.scale_type, 10)) {
+    for (const tick of generateAxisTicks(xAxis, xAxis.min, xAxis.max, 10)) {
       const dist = Math.abs(xScale(tick) - sx)
       if (dist < bestX) { bestX = dist; snappedX = tick }
     }
     let bestY = 7
-    for (const tick of generateTicks(yAxis.min, yAxis.max, yAxis.scale_type, 8)) {
+    for (const tick of generateAxisTicks(yAxis, yAxis.min, yAxis.max, 8)) {
       const dist = Math.abs(yScale(tick) - sy)
       if (dist < bestY) { bestY = dist; snappedY = tick }
     }
@@ -522,15 +522,13 @@ export default function FanChartEditor({
   const primaryXMax = primaryXD[1]
   const primaryYMin = primaryYD[0]
   const primaryYMax = primaryYD[1]
-  const primaryXScaleType = primaryXAxis?.scale_type ?? 'log'
-  const primaryYScaleType = primaryYAxis?.scale_type ?? 'log'
   const gridXTicks = useMemo(
-    () => splitGridTicks(generateTicks(primaryXMin, primaryXMax, primaryXScaleType, 10), primaryXScaleType),
-    [primaryXMin, primaryXMax, primaryXScaleType],
+    () => splitAxisGridTicks(generateAxisTicks(primaryXAxis, primaryXMin, primaryXMax, 10), primaryXAxis),
+    [primaryXAxis, primaryXMin, primaryXMax],
   )
   const gridYTicks = useMemo(
-    () => splitGridTicks(generateTicks(primaryYMin, primaryYMax, primaryYScaleType, 8), primaryYScaleType),
-    [primaryYMin, primaryYMax, primaryYScaleType],
+    () => splitAxisGridTicks(generateAxisTicks(primaryYAxis, primaryYMin, primaryYMax, 8), primaryYAxis),
+    [primaryYAxis, primaryYMin, primaryYMax],
   )
 
   const isCurveVisible = (curve) => (
@@ -970,16 +968,13 @@ export default function FanChartEditor({
   }
 
   const bgTransform = useMemo(() => {
-    if (!backgroundCalibration || !primaryXAxis || !primaryYAxis) return null
-    const xDom = viewInfo.domains[primaryXAxis.id] ?? [primaryXAxis.min, primaryXAxis.max]
-    const yDom = viewInfo.domains[primaryYAxis.id] ?? [primaryYAxis.min, primaryYAxis.max]
-    const xScale = buildScale(primaryXAxis.scale_type, xDom, [0, innerW], { clamp: false })
-    const yScale = buildScale(primaryYAxis.scale_type, yDom, [innerH, 0], { clamp: false })
-    return calibrationImageTransform(backgroundCalibration, xScale, yScale)
-  }, [backgroundCalibration, primaryXAxis, primaryYAxis, viewInfo.domains, innerW, innerH])
+    if (!backgroundCalibration || !primaryXScale || !primaryYScale) return null
+    return calibrationImageTransform(backgroundCalibration, primaryXScale, primaryYScale)
+  }, [backgroundCalibration, primaryXScale, primaryYScale])
 
   const ocrPickBoxes = useMemo(() => {
-    if (!ocrPickMode || !bgTransform || !backgroundVisible) return []
+    if (!ocrPickMode || !bgTransform || !backgroundVisible || !backgroundCalibration) return []
+    if (bgTransform.segments && (!primaryXScale || !primaryYScale)) return []
     const boxes = []
     for (const item of ocrItems || []) {
       const text = String(item?.text ?? '').trim()
@@ -992,16 +987,32 @@ export default function FanChartEditor({
       const w = Math.abs(x2 - x1)
       const h = Math.abs(y2 - y1)
       if (w <= 0 || h <= 0) continue
-      boxes.push({
-        text,
-        x: bgTransform.slopeX * left + bgTransform.tx,
-        y: bgTransform.slopeY * top + bgTransform.ty,
-        w: w * bgTransform.slopeX,
-        h: h * bgTransform.slopeY,
-      })
+      if (bgTransform.segments) {
+        const mapX = px => primaryXScale(pixelToData(px, backgroundCalibration.x))
+        const mapY = py => primaryYScale(pixelToData(py, backgroundCalibration.y))
+        const px0 = mapX(left)
+        const px1 = mapX(left + w)
+        const py0 = mapY(top)
+        const py1 = mapY(top + h)
+        boxes.push({
+          text,
+          x: Math.min(px0, px1),
+          y: Math.min(py0, py1),
+          w: Math.abs(px1 - px0),
+          h: Math.abs(py1 - py0),
+        })
+      } else {
+        boxes.push({
+          text,
+          x: bgTransform.slopeX * left + bgTransform.tx,
+          y: bgTransform.slopeY * top + bgTransform.ty,
+          w: w * bgTransform.slopeX,
+          h: h * bgTransform.slopeY,
+        })
+      }
     }
     return boxes
-  }, [ocrPickMode, ocrItems, bgTransform, backgroundVisible])
+  }, [ocrPickMode, ocrItems, bgTransform, backgroundVisible, backgroundCalibration, primaryXScale, primaryYScale])
 
   const visibleCurves = (curves || []).filter(isCurveVisible)
   const traceActiveCurve = (curves || []).find(c => String(c.id) === String(activeCurveId))
@@ -1069,6 +1080,11 @@ export default function FanChartEditor({
           <clipPath id={clipId}>
             <path d={`M0 0 H${innerW} V${innerH} H0 Z`} />
           </clipPath>
+          {bgTransform?.segments?.map((seg, i) => (
+            <clipPath key={`bg-clip-${i}`} id={`${clipId}-bg-${i}`}>
+              <rect x={seg.clip.x} y={seg.clip.y} width={seg.clip.w} height={seg.clip.h} />
+            </clipPath>
+          ))}
         </defs>
         <g
           transform={`translate(${margin.left},${margin.top})`}
@@ -1092,14 +1108,27 @@ export default function FanChartEditor({
           {/* Подложка (только в редакторе, если задана и видима) */}
           {backgroundImage && backgroundCalibration && backgroundVisible && bgTransform && (
             <g clipPath={`url(#${clipId})`} pointerEvents="none">
-              <image
-                href={backgroundImage}
-                width={bgTransform.width}
-                height={bgTransform.height}
-                transform={bgTransform.matrix}
-                opacity={traceMode ? 1 : backgroundOpacity}
-                preserveAspectRatio="none"
-              />
+              {bgTransform.segments ? bgTransform.segments.map((seg, i) => (
+                <g key={`bg-seg-${i}`} clipPath={`url(#${clipId}-bg-${i})`}>
+                  <image
+                    href={backgroundImage}
+                    width={bgTransform.width}
+                    height={bgTransform.height}
+                    transform={seg.matrix}
+                    opacity={traceMode ? 1 : backgroundOpacity}
+                    preserveAspectRatio="none"
+                  />
+                </g>
+              )) : (
+                <image
+                  href={backgroundImage}
+                  width={bgTransform.width}
+                  height={bgTransform.height}
+                  transform={bgTransform.matrix}
+                  opacity={traceMode ? 1 : backgroundOpacity}
+                  preserveAspectRatio="none"
+                />
+              )}
             </g>
           )}
 

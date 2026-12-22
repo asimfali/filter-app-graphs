@@ -1203,33 +1203,106 @@ export default function useFanChartData() {
     const normalized = normalizeCalibration(calibration)
     setBackgroundCalibration(normalized)
     if (normalized) {
-      // На графике с кривыми калибровка подложки не должна перезаписывать
-      // границы осей: иначе существующие кривые выходят из домена и исчезают.
-      // Подложка привязывается к осям по значениям калибровки.
-      const hasCurves = Array.isArray(chartData) && chartData.length > 0
-      if (hasCurves) return normalized
       const bounds = getCalibrationAxisValues(normalized)
+      const hasCurves = Array.isArray(chartData) && chartData.length > 0
+      const hasCustomScale = normalized.x.scale_type === 'piecewise'
+        || normalized.y.scale_type === 'piecewise'
+        || Boolean(normalized.x.manual) || Boolean(normalized.y.manual)
+      // На графике с кривыми обычная калибровка подложки не должна перезаписывать
+      // границы осей: иначе существующие кривые выходят из домена и исчезают.
+      // Для кусочной/ручной шкалы синхронизируем оси, чтобы фон и шкала совпали.
+      if (hasCurves && !hasCustomScale) return normalized
+      const stripCustom = (axis) => {
+        const next = { ...axis }
+        delete next.piecewise
+        delete next.step_value
+        return next
+      }
+      const piecewisePatch = (calAxis, isX) => {
+        if (calAxis?.scale_type !== 'piecewise') return null
+        const plot = normalized.plot_px
+        const fraction = isX
+          ? (calAxis.break_px - plot.left) / (plot.right - plot.left)
+          : (plot.bottom - calAxis.break_px) / (plot.bottom - plot.top)
+        return {
+          scale_type: 'piecewise',
+          piecewise: {
+            break_value: calAxis.break_value,
+            break_fraction: fraction,
+            low_scale_type: calAxis.low_scale_type,
+            high_scale_type: calAxis.high_scale_type,
+          },
+        }
+      }
+      const manualPatch = (calAxis) => {
+        if (!calAxis?.manual) return null
+        return {
+          scale_type: calAxis.scale_type,
+          step_value: calAxis.step_value,
+        }
+      }
       const nextAxes = normalizeAxes({
         ...axes,
         items: axes.items.map(axis => {
           if (axis.id === axes.primary_x) {
-            return {
-              ...axis,
-              scale_type: normalized.x.scale_type,
-              ...(bounds ? { min: bounds.xMin, max: bounds.xMax } : {}),
+            const pw = piecewisePatch(normalized.x, true)
+            if (pw) {
+              return {
+                ...stripCustom(axis),
+                ...pw,
+                ...(bounds ? { min: bounds.xMin, max: bounds.xMax } : {}),
+              }
             }
+            const mp = manualPatch(normalized.x)
+            if (mp) {
+              return {
+                ...stripCustom(axis),
+                ...mp,
+                ...(bounds ? { min: bounds.xMin, max: bounds.xMax } : {}),
+              }
+            }
+            if (!hasCurves) {
+              return {
+                ...stripCustom(axis),
+                scale_type: normalized.x.scale_type,
+                ...(bounds ? { min: bounds.xMin, max: bounds.xMax } : {}),
+              }
+            }
+            return axis
           }
           if (axis.id === axes.primary_y) {
-            return {
-              ...axis,
-              scale_type: normalized.y.scale_type,
-              ...(bounds ? { min: bounds.yMin, max: bounds.yMax } : {}),
+            const pw = piecewisePatch(normalized.y, false)
+            if (pw) {
+              return {
+                ...stripCustom(axis),
+                ...pw,
+                ...(bounds ? { min: bounds.yMin, max: bounds.yMax } : {}),
+              }
             }
+            const mp = manualPatch(normalized.y)
+            if (mp) {
+              return {
+                ...stripCustom(axis),
+                ...mp,
+                ...(bounds ? { min: bounds.yMin, max: bounds.yMax } : {}),
+              }
+            }
+            if (!hasCurves) {
+              return {
+                ...stripCustom(axis),
+                scale_type: normalized.y.scale_type,
+                ...(bounds ? { min: bounds.yMin, max: bounds.yMax } : {}),
+              }
+            }
+            return axis
           }
           return axis
         }),
       })
       setAxesState(nextAxes)
+      const metaScaleType = normalized.y.scale_type === 'piecewise'
+        ? normalized.y.high_scale_type
+        : normalized.y.scale_type
       setSelectedChart(prev => prev ? {
         ...prev,
         ...(bounds ? {
@@ -1238,8 +1311,8 @@ export default function useFanChartData() {
           xDomain: [bounds.xMin, bounds.xMax],
           yDomain: [bounds.yMin, bounds.yMax],
         } : {}),
-        scaleType: normalized.y.scale_type,
-        scale_type: normalized.y.scale_type,
+        scaleType: metaScaleType,
+        scale_type: metaScaleType,
       } : prev)
     }
     return normalized

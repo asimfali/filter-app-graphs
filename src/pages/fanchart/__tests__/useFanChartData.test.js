@@ -438,6 +438,60 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(yAxis.temperature).toBe(20)
   })
 
+  it('кусочная калибровка синхронизирует первичную ось с изломом шкалы', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart2) })
+    act(() => {
+      result.current.applyCalibration({
+        version: 2,
+        image_width: 100,
+        image_height: 100,
+        plot_px: { left: 0, right: 100, top: 0, bottom: 100 },
+        x: { scale_type: 'linear', lower_value: 0, next_value: 10, next_px: 50 },
+        y: {
+          scale_type: 'piecewise',
+          lower_value: 200,
+          break_value: 400,
+          break_px: 90,
+          next_value: 1000,
+          next_px: 40,
+          low_scale_type: 'linear',
+          high_scale_type: 'log',
+        },
+      })
+    })
+    const yAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_y)
+    expect(yAxis.scale_type).toBe('piecewise')
+    expect(yAxis.piecewise).toMatchObject({
+      break_value: 400,
+      break_fraction: 0.1,
+      low_scale_type: 'linear',
+      high_scale_type: 'log',
+    })
+    expect(yAxis.min).toBeCloseTo(200, 5)
+    expect(yAxis.max).toBeCloseTo(400 * Math.pow(2.5, 1.8), 5)
+  })
+
+  it('ручная калибровка min/шаг/max синхронизирует первичные оси', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => { await result.current.handleSelectChart(chart2) })
+    act(() => {
+      result.current.applyCalibration({
+        version: 2,
+        image_width: 100,
+        image_height: 100,
+        plot_px: { left: 0, right: 100, top: 0, bottom: 100 },
+        x: { manual: true, scale_type: 'linear', lower_value: 0, upper_value: 10, step_value: 2 },
+        y: { manual: true, scale_type: 'log', lower_value: 200, upper_value: 2500, step_value: 2 },
+      })
+    })
+    const xAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_x)
+    const yAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_y)
+    expect(xAxis).toMatchObject({ scale_type: 'linear', min: 0, max: 10, step_value: 2 })
+    expect(yAxis).toMatchObject({ scale_type: 'log', min: 200, max: 2500, step_value: 2 })
+    expect(yAxis.piecewise).toBeUndefined()
+  })
+
   it('калибровка на графике с кривыми не затирает границы осей и сохраняет кривые в домене', async () => {
     const { result } = renderHook(() => useFanChartData())
     await act(async () => { await result.current.handleSelectChart(chart1) })
