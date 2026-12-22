@@ -624,21 +624,82 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
     }))
   }
 
-  const setScaleType = (axis, scaleType) => {
+  const setScaleType = (axis, mode) => {
     setCalWithRefs(prev => {
-      const cfg = { ...prev[axis] }
-      if (scaleType === 'piecewise') {
+      const isX = axis === 'x'
+      const plot = prev.plot_px
+      const current = prev[axis]
+      const cfg = { ...current }
+      delete cfg.segments
+      delete cfg.refs
+      if (mode === 'manual') {
+        const scaleType = cfg.scale_type === 'linear' ? 'linear' : 'log'
+        const lower = Number(cfg.lower_value)
+        let upper = cfg.manual && Number.isFinite(Number(cfg.upper_value))
+          ? Number(cfg.upper_value)
+          : null
+        if (upper == null || !(upper > lower)) {
+          const derived = pixelToData(isX ? plot.right : plot.top, current)
+          upper = Number.isFinite(derived) && derived > lower ? derived : lower * 10
+        }
+        let step = cfg.manual ? Number(cfg.step_value) : NaN
+        if (!(step > 0)) {
+          if (cfg.scale_type === 'piecewise') {
+            step = scaleType === 'log' ? 2 : Math.max(1e-9, (upper - lower) / 5)
+          } else {
+            const nextVal = Number(cfg.next_value)
+            step = scaleType === 'log'
+              ? (lower > 0 && nextVal > lower ? nextVal / lower : 2)
+              : (nextVal > lower ? nextVal - lower : (upper - lower) / 5)
+          }
+        }
+        if (!(step > 0)) step = scaleType === 'log' ? 2 : Math.max(1e-9, (upper - lower) / 5)
+        if (scaleType === 'log' && step <= 1) step = 2
+        delete cfg.piecewise
+        return {
+          ...prev,
+          [axis]: {
+            ...cfg,
+            manual: true,
+            scale_type: scaleType,
+            upper_value: upper,
+            step_value: step,
+          },
+        }
+      }
+      // Переход из ручного режима в обычный/кусочный.
+      if (cfg.manual) {
+        const lower = Number(cfg.lower_value)
+        const upper = Number(cfg.upper_value)
+        const oldStep = Number(cfg.step_value)
+        const nextScaleType = cfg.scale_type === 'linear' ? 'linear' : 'log'
+        const nextVal = nextScaleType === 'log' ? lower * oldStep : lower + oldStep
+        const rawNextPx = dataToPixel(nextVal, current)
+        const minPx = isX ? plot.left + 2 : plot.top + 2
+        const maxPx = isX ? plot.right - 2 : plot.bottom - 2
+        const midPx = (minPx + maxPx) / 2
+        const nextPx = Number.isFinite(rawNextPx)
+          ? Math.max(minPx, Math.min(maxPx, rawNextPx))
+          : midPx
+        cfg.next_value = Number.isFinite(nextVal) && nextVal > lower && nextVal < upper
+          ? nextVal
+          : (nextScaleType === 'log'
+            ? Math.sqrt(Math.max(lower, 1e-9) * Math.max(upper, lower * 1.01))
+            : (lower + upper) / 2)
+        cfg.next_px = nextPx
+        delete cfg.manual
+        delete cfg.upper_value
+        delete cfg.step_value
+      }
+      if (mode === 'piecewise') {
         if (cfg.scale_type !== 'piecewise') {
-          const isX = axis === 'x'
-          const anchorPx = isX ? prev.plot_px.left : prev.plot_px.top
-          const farPx = isX ? prev.plot_px.right : prev.plot_px.bottom
+          const anchorPx = isX ? plot.left : plot.top
+          const farPx = isX ? plot.right : plot.bottom
           const currentNextPx = Number.isFinite(Number(cfg.next_px))
             ? Number(cfg.next_px)
             : (anchorPx + farPx) / 2
           const breakPx = Math.max(anchorPx + 4, Math.min(farPx - 4, currentNextPx))
-          const nextPx = isX
-            ? (breakPx + prev.plot_px.right) / 2
-            : (prev.plot_px.top + breakPx) / 2
+          const nextPx = isX ? (breakPx + plot.right) / 2 : (plot.top + breakPx) / 2
           const breakValue = Number.isFinite(Number(cfg.next_value))
             ? Number(cfg.next_value)
             : (cfg.lower_value + 1)
@@ -662,7 +723,7 @@ export default function CalibrationModal({ imageUrl, calibration, axes, onApply,
         }
         return { ...prev, [axis]: cfg }
       }
-      return { ...prev, [axis]: { ...cfg, scale_type: scaleType } }
+      return { ...prev, [axis]: { ...cfg, scale_type: mode } }
     })
   }
 
