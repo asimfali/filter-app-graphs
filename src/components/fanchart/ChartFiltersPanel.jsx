@@ -13,10 +13,13 @@ export default function ChartFiltersPanel({
   onAttach = null,
   onRemove = null,
   onCreated = null,
+  onAutoBind = null,
 }) {
   const [open, setOpen] = useState(false)
   const [showModal, setShowModal] = useState(false)
   const [removingId, setRemovingId] = useState(null)
+  const [autoBinding, setAutoBinding] = useState(false)
+  const [autoBindNotice, setAutoBindNotice] = useState(null)
   const [error, setError] = useState('')
   const normalized = normalizeChartFilters(filters)
   const isUnsaved = disabled || !chartId || String(chartId).startsWith('new_')
@@ -43,6 +46,36 @@ export default function ChartFiltersPanel({
     }
     onCreated?.(filter)
     return { ok: true }
+  }
+
+  const handleAutoBind = async () => {
+    if (!onAutoBind || autoBinding) return
+    setAutoBinding(true)
+    setError('')
+    setAutoBindNotice(null)
+    try {
+      const res = await onAutoBind({})
+      if (res && res.ok === false) {
+        setError(res.error || 'Не удалось подобрать фильтры')
+        return
+      }
+      const data = res?.data || {}
+      if (data.skipped_reason) {
+        setAutoBindNotice({ text: data.skipped_reason, tone: 'warn' })
+      } else if (data.changed) {
+        const added = Array.isArray(data.added) ? data.added.length : 0
+        setAutoBindNotice({
+          text: added > 0 ? `Подобрано фильтров: ${added}` : 'Фильтры обновлены',
+          tone: 'ok',
+        })
+      } else if (Array.isArray(data.matched) && data.matched.length) {
+        setAutoBindNotice({ text: 'Фильтры уже актуальны', tone: 'muted' })
+      } else {
+        setAutoBindNotice({ text: 'Подходящих осей не найдено', tone: 'muted' })
+      }
+    } finally {
+      setAutoBinding(false)
+    }
   }
 
   return (
@@ -119,14 +152,38 @@ export default function ChartFiltersPanel({
                 Сохраните график, чтобы привязать фильтры
               </p>
             ) : (
-              <button
-                type="button"
-                onClick={() => setShowModal(true)}
-                className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
-              >
-                + Добавить фильтр
-              </button>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <button
+                  type="button"
+                  onClick={() => setShowModal(true)}
+                  className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
+                >
+                  + Добавить фильтр
+                </button>
+                {onAutoBind && (
+                  <button
+                    type="button"
+                    onClick={handleAutoBind}
+                    disabled={autoBinding}
+                    title="Подобрать и привязать фильтры по осям автоматически"
+                    className="text-xs text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 transition-colors disabled:opacity-50"
+                  >
+                    {autoBinding ? 'Подбираем...' : 'Подобрать автоматически'}
+                  </button>
+                )}
+              </div>
             )
+          )}
+          {autoBindNotice && (
+            <p className={`text-[11px] mt-1.5 ${
+              autoBindNotice.tone === 'warn'
+                ? 'text-amber-600 dark:text-amber-400'
+                : autoBindNotice.tone === 'ok'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-gray-500 dark:text-gray-400'
+            }`}>
+              {autoBindNotice.text}
+            </p>
           )}
           {error && <p className="text-[11px] text-red-600 mt-1.5">{error}</p>}
         </div>

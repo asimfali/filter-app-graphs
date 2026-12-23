@@ -16,6 +16,9 @@ vi.mock('../../../api/selection', () => ({
         fanChartFilterOptions: vi.fn(),
         fanChartAddFilter: vi.fn(),
         fanChartRemoveFilter: vi.fn(),
+        fanChartFilters: vi.fn(),
+        autoBindChartFilters: vi.fn(),
+        autoBindAllChartFilters: vi.fn(),
     },
 }));
 vi.mock('../../../components/common/FanChartEditor', () => ({
@@ -470,5 +473,28 @@ describe('FanChartPage — фильтры-теги по осям', () => {
         await user.click(chip);
         await waitFor(() => expect(selectionApi.fanCharts).toHaveBeenCalledWith('', [10]));
     });
-});
 
+    it('массовая автопривязка показывает итог и обновляет опции фильтров', async () => {
+        const user = userEvent.setup();
+        selectionApi.fanChartFilterOptions.mockResolvedValue(ok({ success: true, axes: [] }));
+        selectionApi.fanCharts.mockResolvedValue(ok({ success: true, results: [] }));
+        selectionApi.autoBindAllChartFilters.mockResolvedValue(ok({
+            success: true,
+            data: {
+                updated: 2, skipped: 1, total: 3,
+                unmatched: [{ product_external_id: 'ВКРДУ_11,2', reason: 'Серия не найдена' }],
+            },
+        }));
+        render(<FanChartPage user={{ permissions: ['page.graph.read', 'page.graph.write'] }} />);
+        const btn = await screen.findByRole('button', { name: 'Автопривязка осей' });
+        await user.click(btn);
+        await waitFor(() => expect(selectionApi.autoBindAllChartFilters).toHaveBeenCalledWith({}));
+        expect(await screen.findByText(/обновлено 2, пропущено 1/)).toBeInTheDocument();
+        await waitFor(() => expect(selectionApi.fanChartFilterOptions.mock.calls.length).toBeGreaterThanOrEqual(2));
+    });
+
+    it('без page.graph.write кнопки автопривязки не видны', () => {
+        render(<FanChartPage user={{ permissions: ['page.graph.read'] }} />);
+        expect(screen.queryByRole('button', { name: 'Автопривязка осей' })).not.toBeInTheDocument();
+    });
+});

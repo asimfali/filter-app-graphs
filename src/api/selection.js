@@ -55,6 +55,22 @@ export const selectionApi = {
         return { ok: res.ok, data: res.status !== 204 ? await res.json() : {} };
     },
 
+    async autoBindChartFilters(chartId, options = {}) {
+        const res = await apiFetch(`${BASE}/fan-charts/${chartId}/auto-filters/`, {
+            method: 'POST',
+            body: JSON.stringify(options),
+        });
+        return { ok: res.ok, data: await res.json() };
+    },
+
+    async autoBindAllChartFilters(options = {}) {
+        const res = await apiFetch(`${BASE}/fan-charts/auto-filters/`, {
+            method: 'POST',
+            body: JSON.stringify(options),
+        });
+        return { ok: res.ok, data: await res.json() };
+    },
+
     async fanChartDetail(chartId) {
         const res = await apiFetch(`${BASE}/fan-charts/${chartId}/`);
         return { ok: res.ok, data: await res.json() };

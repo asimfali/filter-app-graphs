@@ -259,3 +259,13 @@ PDF/PNG.
 - [x] Тесты фронта: `TagFilterPanel.test.jsx`, `ChartFiltersPanel.test.jsx`, `filterTags.test.js`, сценарии `FanChartPage` (теги на «Все графики» и в списке редактора) и `useFanChartData` (привязка/отвязка, фильтрация по `value_ids`); `npm test` (195 тестов, 22 файла), `npm run build`, eslint по новым/изменённым файлам без ошибок.
 - [ ] Проверить API/UI на dev-стенде после `./restart.sh` бэкенда; открыть сценарии тегирования и поиска на «Все графики».
 - [ ] Внешний сайт: сейчас `filters` в payload синк не ломают, но ещё не сохраняются/не матчатся сайтом — отдельная задача на стороне сайта (показ графиков по осям).
+
+## 18. Автопривязка фильтров графиков по осям (кнопки в UI)
+
+Задача из `ab` от `drf_catalog_service` (2026-12-23): бэкенд добавил `POST /fan-charts/{id}/auto-filters/` и `POST /fan-charts/auto-filters/` (право `page.graph.write`), фронту нужны кнопки и обновление состояния.
+
+- [x] API `autoBindChartFilters(chartId, options)` и `autoBindAllChartFilters(options)` в `src/api/selection.js`.
+- [x] `ChartFiltersPanel`: кнопка «Подобрать автоматически» для сохранённого графика (при `canWrite`) — обновляет фильтры из ответа, показывает `skipped_reason`/число добавленных, обновляет `filter-options`.
+- [x] Панель списка графиков в редакторе: кнопка «Автопривязка осей» (при `canWrite`) — вызывает массовый эндпоинт, показывает «обновлено X, пропущено Y (всего Z)», обновляет список графиков, фильтры выбранного графика (если он открыт) и `filter-options`; ошибки показываются текстом.
+- [x] Тесты: `ChartFiltersPanel` (успех/`skipped_reason`/без `onAutoBind`), хук `useFanChartData` (single/bulk, обновление selectedChart/charts), `FanChartPage` (кнопка массовой автопривязки, итог, права `page.graph.write`); `npm test` 202 passed, `npm run build`, eslint по изменённым файлам чисто.
+- [ ] Дождаться коммита бэкенд-изменений `drf_catalog_service` и проверить автопривязку на dev-стенде.
