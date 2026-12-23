@@ -18,6 +18,9 @@ vi.mock('../../../api/selection', () => ({
     fanChartFilterOptions: vi.fn(),
     fanChartAddFilter: vi.fn(),
     fanChartRemoveFilter: vi.fn(),
+    fanChartFilters: vi.fn(),
+    autoBindChartFilters: vi.fn(),
+    autoBindAllChartFilters: vi.fn(),
   },
 }))
 
@@ -754,5 +757,50 @@ describe('useFanChartData — фильтры-теги графика', () => {
     expect(result.current.isRecentList).toBe(false)
     expect(result.current.selectedChart).toBeNull()
   })
-});
 
+  it('handleAutoBindFilters обновляет фильтры выбранного графика и списка', async () => {
+    selectionApi.fanCharts.mockResolvedValue(ok({ success: true, results: [] }))
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => {})
+    const chart = { ...chart1, filters: [] }
+    act(() => { result.current.setCharts([chart]) })
+    await act(async () => { await result.current.handleSelectChart(chart) })
+    selectionApi.autoBindChartFilters.mockResolvedValue(ok({
+      success: true,
+      data: { changed: true, filters: [tag], added: [tag], matched: [], skipped_reason: null },
+    }))
+    let res
+    await act(async () => { res = await result.current.handleAutoBindFilters({}) })
+    expect(res.ok).toBe(true)
+    expect(selectionApi.autoBindChartFilters).toHaveBeenCalledWith(1, {})
+    expect(result.current.selectedChart.filters).toHaveLength(1)
+    expect(result.current.charts[0].filters).toHaveLength(1)
+  })
+
+  it('handleAutoBindAllFilters обновляет список графиков и фильтры выбранного графика', async () => {
+    selectionApi.fanCharts.mockResolvedValue(ok({ success: true, results: [] }))
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => {})
+    const chart = { ...chart1, filters: [] }
+    act(() => { result.current.setCharts([chart]) })
+    await act(async () => { await result.current.handleSelectChart(chart) })
+    selectionApi.autoBindAllChartFilters.mockResolvedValue(ok({
+      success: true,
+      data: { updated: 1, skipped: 0, total: 1, unmatched: [] },
+    }))
+    selectionApi.fanChartFilters.mockResolvedValue(ok({ success: true, filters: [tag] }))
+    selectionApi.fanCharts.mockResolvedValue(ok({
+      success: true,
+      results: [{ ...chart2, filters: [tag] }],
+    }))
+    let res
+    await act(async () => { res = await result.current.handleAutoBindAllFilters({}) })
+    expect(res.ok).toBe(true)
+    expect(selectionApi.autoBindAllChartFilters).toHaveBeenCalledWith({})
+    expect(result.current.selectedChart.filters).toHaveLength(1)
+    expect(result.current.charts).toHaveLength(1)
+    expect(String(result.current.charts[0].id)).toBe('2')
+    expect(result.current.charts[0].filters).toHaveLength(1)
+  })
+
+})

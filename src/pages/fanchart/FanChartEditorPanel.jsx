@@ -43,6 +43,9 @@ export default function FanChartEditorPanel({
 }) {
   const [showDuplicate, setShowDuplicate] = useState(false)
   const [showChartInfo, setShowChartInfo] = useState(false)
+  const [autoBindAllRunning, setAutoBindAllRunning] = useState(false)
+  const [autoBindAllSummary, setAutoBindAllSummary] = useState(null)
+  const [autoBindAllError, setAutoBindAllError] = useState('')
   const [namingCurveId, setNamingCurveId] = useState(null)
   const [snapEnabled, setSnapEnabled] = useState(false)
   const [labelPickMode, setLabelPickMode] = useState(false)
@@ -251,6 +254,30 @@ export default function FanChartEditorPanel({
     requestAutoLayout({ scope: 'all', includeManual: false, recordHistory: false })
   }
 
+  const handleAutoBindAll = async () => {
+    if (!editor.handleAutoBindAllFilters || autoBindAllRunning) return
+    setAutoBindAllRunning(true)
+    setAutoBindAllError('')
+    setAutoBindAllSummary(null)
+    try {
+      const res = await editor.handleAutoBindAllFilters({})
+      if (res && res.ok === false) {
+        setAutoBindAllError(res.error || 'Не удалось выполнить автопривязку')
+        return
+      }
+      const data = res?.data || {}
+      setAutoBindAllSummary({
+        updated: Number(data.updated) || 0,
+        skipped: Number(data.skipped) || 0,
+        total: Number(data.total) || 0,
+        unmatched: Array.isArray(data.unmatched) ? data.unmatched : [],
+      })
+      reloadFilterOptions?.()
+    } finally {
+      setAutoBindAllRunning(false)
+    }
+  }
+
   const handleAxisApply = (updates) => {
     if (updates.axes) editor.setAxes(updates.axes)
     editor.setSelectedChart(prev => ({ ...prev, ...updates }))
@@ -301,13 +328,13 @@ export default function FanChartEditorPanel({
   return (
     <>
       {/* Поиск */}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <input
           value={editor.productId}
           onChange={e => editor.setProductId(e.target.value)}
           onKeyDown={e => e.key === 'Enter' && editor.handleSearch()}
           placeholder="Название изделия или External ID (напр. ВО-3.5)"
-          className="flex-1 text-sm rounded-lg border border-gray-200 dark:border-gray-700
+          className="flex-1 min-w-64 text-sm rounded-lg border border-gray-200 dark:border-gray-700
                  bg-white dark:bg-neutral-900 text-gray-900 dark:text-white
                  px-4 py-2 focus:outline-none focus:border-blue-500"
         />
@@ -321,7 +348,41 @@ export default function FanChartEditorPanel({
                  px-4 py-2 rounded-lg transition-colors">
           + Новый график
         </button>
+        {canWrite && (
+          <button
+            type="button"
+            onClick={handleAutoBindAll}
+            disabled={autoBindAllRunning || editor.loading}
+            title="Автоматически привязать фильтры по осям ко всем активным графикам"
+            className="text-sm border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200
+                   hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300
+                   px-4 py-2 rounded-lg disabled:opacity-50 transition-colors"
+          >
+            {autoBindAllRunning ? 'Автопривязка...' : 'Автопривязка осей'}
+          </button>
+        )}
       </div>
+
+      {autoBindAllError && (
+        <div className="mt-2 text-xs text-red-600">{autoBindAllError}</div>
+      )}
+      {autoBindAllSummary && (
+        <div
+          className={`mt-2 text-xs ${
+            autoBindAllSummary.updated > 0
+              ? 'text-emerald-600 dark:text-emerald-400'
+              : 'text-gray-500 dark:text-gray-400'
+          }`}
+          title={autoBindAllSummary.unmatched.length
+            ? autoBindAllSummary.unmatched
+              .map(u => `${u.product_external_id}: ${u.reason}`)
+              .join('\n')
+            : undefined}
+        >
+          Автопривязка: обновлено {autoBindAllSummary.updated}, пропущено {autoBindAllSummary.skipped}
+          {autoBindAllSummary.total ? ` (всего ${autoBindAllSummary.total})` : ''}
+        </div>
+      )}
 
       {(filterOptions.length > 0 || filterOptionsLoading || editor.filterValueIds.length > 0) && (
         <TagFilterPanel
@@ -440,6 +501,11 @@ export default function FanChartEditorPanel({
                     }}
                     onRemove={async (filterId) => {
                       const res = await editor.handleRemoveFilter(filterId)
+                      if (res?.ok) reloadFilterOptions?.()
+                      return res
+                    }}
+                    onAutoBind={async (options) => {
+                      const res = await editor.handleAutoBindFilters(options)
                       if (res?.ok) reloadFilterOptions?.()
                       return res
                     }}

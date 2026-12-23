@@ -92,4 +92,44 @@ describe('ChartFiltersPanel — теги графика', () => {
     expect(screen.getByText('Сохраните график, чтобы привязать фильтры')).toBeInTheDocument()
     expect(screen.queryByText('+ Добавить фильтр')).not.toBeInTheDocument()
   })
+
+  it('запускает автопривязку фильтров и показывает число добавленных', async () => {
+    const onAutoBind = vi.fn().mockResolvedValue({
+      ok: true,
+      data: {
+        changed: true, added: [filter1], matched: [{ axis: { id: 1, name: 'Серия' } }],
+        filters: [filter1], skipped_reason: null,
+      },
+    })
+    render(
+      <ChartFiltersPanel chartId={1} filters={[]} canWrite onAutoBind={onAutoBind} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Фильтры не заданы/ }))
+    fireEvent.click(screen.getByText('Подобрать автоматически'))
+    await waitFor(() => expect(onAutoBind).toHaveBeenCalledWith({}))
+    expect(await screen.findByText('Подобрано фильтров: 1')).toBeInTheDocument()
+  })
+
+  it('показывает причину пропуска автопривязки', async () => {
+    const onAutoBind = vi.fn().mockResolvedValue({
+      ok: true,
+      data: {
+        changed: false, added: [], matched: [], filters: [],
+        skipped_reason: 'Серия «ВКРДУ» не найдена на оси «Серия»',
+      },
+    })
+    render(
+      <ChartFiltersPanel chartId={1} filters={[]} canWrite onAutoBind={onAutoBind} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Фильтры не заданы/ }))
+    fireEvent.click(screen.getByText('Подобрать автоматически'))
+    expect(await screen.findByText('Серия «ВКРДУ» не найдена на оси «Серия»')).toBeInTheDocument()
+  })
+
+  it('без onAutoBind не показывает кнопку автопривязки', () => {
+    render(<ChartFiltersPanel chartId={1} filters={[]} canWrite />)
+    fireEvent.click(screen.getByRole('button', { name: /Фильтры не заданы/ }))
+    expect(screen.queryByText('Подобрать автоматически')).not.toBeInTheDocument()
+  })
+
 })

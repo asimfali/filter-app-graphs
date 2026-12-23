@@ -1,6 +1,6 @@
 /* eslint-disable react/prop-types */
 import { useState } from 'react'
-import { can, PERM } from 'portal-core'
+import { can } from 'portal-core'
 import { selectionApi } from '../../api/selection'
 import useFanChartData from './useFanChartData'
 import useCombinedFanChart from './useCombinedFanChart'
@@ -15,9 +15,7 @@ export default function FanChartPage({ user = null }) {
   const editor = useFanChartData()
   const combined = useCombinedFanChart()
   const { filterOptions, filterOptionsLoading, reloadFilterOptions } = useFilterOptions()
-  const canWriteFilters = !user
-    || can(user, 'page.graph.write')
-    || can(user, PERM.PAGE_GRAPH_READ)
+  const canWriteFilters = !user || can(user, 'page.graph.write')
 
   const handleCurveClick = (curveId) => {
     // Найти chart по curve_id среди selectedCurves
