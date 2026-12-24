@@ -238,6 +238,42 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(hidden.container.querySelector('image')).toBeNull()
   })
 
+  it('поле занимает всю ширину, высота SVG подстраивается под калибровку и не зависит от границ осей', () => {
+    const calibration = normalizeCalibration({
+      version: 2,
+      image_width: 300,
+      image_height: 200,
+      plot_px: { left: 0, right: 300, top: 0, bottom: 200 },
+      x: { scale_type: 'log', lower_value: 1, next_value: 10, next_px: 150 },
+      y: { scale_type: 'log', lower_value: 100, next_value: 1000, next_px: 100 },
+    })
+    const base = {
+      width: 700,
+      height: 500,
+      curves: [pressure, efficiency],
+      backgroundImage: '/media/bg.png',
+      backgroundCalibration: calibration,
+    }
+    const plotWidth = (result) => Number(
+      result.container.querySelector('rect[fill="transparent"]')?.getAttribute('width'),
+    )
+    const first = render(<FanChartEditor {...base} axes={axes} />)
+    // aspect = 300/200 = 1.5; доступно 571px по ширине и 420px по высоте:
+    // поле 571 x 380.67, высота SVG = 20 + 380.67 + 60 < 500.
+    expect(plotWidth(first)).toBeCloseTo(571, 0)
+    expect(Number(first.container.querySelector('svg').getAttribute('height'))).toBeCloseTo(460.67, 1)
+
+    const wideAxes = normalizeAxes({
+      ...axes,
+      items: axes.items.map(a => (
+        a.id === 'x' ? { ...a, min: 0, max: 100 } : a
+      )),
+    })
+    const second = render(<FanChartEditor {...base} axes={wideAxes} />)
+    expect(plotWidth(second)).toBeCloseTo(571, 0)
+    expect(Number(second.container.querySelector('svg').getAttribute('height'))).toBeCloseTo(460.67, 1)
+  })
+
   it('в режиме трассировки скрыты наши кривые и метки — видна только подложка', () => {
     const { container } = setup({
       traceMode: true,
@@ -728,5 +764,92 @@ describe('FanChartEditor — выноски', () => {
     const whiteRect = [...g.querySelectorAll('rect')].find(el => el.getAttribute('fill') === 'white')
     expect(whiteRect).toBeTruthy()
     expect(whiteRect.getAttribute('class') || '').not.toContain('dark:fill-neutral-900')
+  })
+
+  it('при масштабировании выноска, чья стрелка/подпись выходит за поле, исчезает', () => {
+    const annotation = {
+      id: 'a1', text: 'У края', curve_id: null, point_index: null,
+      anchor: { x: 5, y: 10 }, label: { x: 1, y: 10 },
+      color: '#111827', font_size: 11, show_leader: true, layer_type: 'PRESSURE',
+    }
+    const { container, getByTitle } = setup({
+      annotations: [annotation],
+      onUpdateAnnotation: vi.fn(),
+    })
+    expect(container.querySelector('[data-annotation-id="a1"]')).toBeTruthy()
+    for (let i = 0; i < 10; i++) fireEvent.click(getByTitle('Приблизить'))
+    expect(container.querySelector('[data-annotation-id="a1"]')).toBeNull()
+  })
+
+  it('при масштабировании выноска с якорем вне поля исчезает', () => {
+    const annotation = {
+      id: 'a1', text: 'Снаружи', curve_id: null, point_index: null,
+      anchor: { x: 20, y: 10 }, label: { x: 20, y: 10 },
+      color: '#111827', font_size: 11, show_leader: true, layer_type: 'PRESSURE',
+    }
+    const { container } = setup({
+      annotations: [annotation],
+      onUpdateAnnotation: vi.fn(),
+    })
+    expect(container.querySelector('[data-annotation-id="a1"]')).toBeNull()
+  })
+
+  it('при зафиксированном масштабе расширение границ увеличивает поле, не сжимая кривые', () => {
+    const lockedAxes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', label: 'Q', scale_type: 'linear', min: 0, max: 10, px_per_unit: 20 },
+        { id: 'y', orientation: 'left', label: 'Pv', scale_type: 'log', min: 1, max: 100, px_per_unit: 50 },
+      ],
+    })
+    const plotSize = (result) => {
+      const rect = result.container.querySelector('rect[fill="transparent"]')
+      return {
+        w: Number(rect.getAttribute('width')),
+        h: Number(rect.getAttribute('height')),
+        svgW: Number(result.container.querySelector('svg').getAttribute('width')),
+        svgH: Number(result.container.querySelector('svg').getAttribute('height')),
+      }
+    }
+    const base = { width: 700, height: 500, curves: [pressure] }
+    const first = render(<FanChartEditor {...base} axes={lockedAxes} />)
+    // 10 * 20 = 200 px по X; log10(100) = 2 декады * 50 = 100 px по Y.
+    expect(plotSize(first).w).toBe(200)
+    expect(plotSize(first).h).toBe(100)
+
+    const expandedAxes = normalizeAxes({
+      ...lockedAxes,
+      items: lockedAxes.items.map(a => (
+        a.id === 'x' ? { ...a, min: -10, max: 10 }
+          : a.id === 'y' ? { ...a, min: 0.1, max: 1000 }
+            : a
+      )),
+    })
+    const second = render(<FanChartEditor {...base} axes={expandedAxes} />)
+    // Диапазон X вырос в 2 раза, Y — в 2 декады: поле 400x200, масштаб тот же.
+    expect(plotSize(second).w).toBe(400)
+    expect(plotSize(second).h).toBe(200)
+    // Поле стало шире доступной области и не обрезается: SVG сам расширился.
+    expect(plotSize(second).svgW).toBeGreaterThan(plotSize(first).svgW)
+    expect(second.container.firstChild.style.width).toBe(`${plotSize(second).svgW + 18}px`)
+  })
+
+  it('сообщает текущий масштаб поля для фиксации при изменении границ', () => {
+    const onPlotScaleChange = vi.fn()
+    setup({ onPlotScaleChange })
+    expect(onPlotScaleChange).toHaveBeenCalled()
+    const last = onPlotScaleChange.mock.calls.at(-1)[0]
+    // axes: X линейная 0..10, Y лог 1..100; innerW=571, innerH=420.
+    expect(last.x).toBeCloseTo(57.1, 1)
+    expect(last.y).toBeCloseTo(210, 1)
+  })
+
+  it('автометка кривой вне видимого поля не рисуется', () => {
+    const outsideCurve = {
+      id: 'out', curve_type: 'PRESSURE', label: 'n=999',
+      points: [{ x: 20, y: 10 }, { x: 25, y: 20 }, { x: 30, y: 30 }],
+    }
+    const { container } = setup({ curves: [outsideCurve] })
+    expect(container.textContent).not.toContain('n=999')
   })
 })

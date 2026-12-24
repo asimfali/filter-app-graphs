@@ -20,7 +20,7 @@ import TagFilterPanel from '../../components/fanchart/TagFilterPanel'
 import CurveNameModal from '../../components/fanchart/CurveNameModal'
 import { selectionApi } from '../../api/selection'
 import { getPrimaryAxes } from './chartMath'
-import { ensureCurveLabel, getCurveLabelPlaceholder, isCurveLabelPlacement } from './chartConfig'
+import { normalizeAxes, normalizeLayerSettings, ensureCurveLabel, getCurveLabelPlaceholder, isCurveLabelPlacement } from './chartConfig'
 import { filterChipLabel, normalizeChartFilters } from './filterTags'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
 import {
@@ -33,6 +33,94 @@ import {
   exportChartSvg,
   safeExportFileName,
 } from './exportChart'
+
+const LAYER_STYLE_FIELDS = ['color', 'opacity', 'line_width', 'label_font_size', 'label_line_width']
+
+function withAxisStyle(axes, style) {
+  if (!style || typeof style !== 'object') return axes
+  return { ...axes, style: { ...(axes.style ?? {}), ...style } }
+}
+
+function mergeLayerAppearance(targetLayerSettings, sourceLayers) {
+  const target = normalizeLayerSettings(targetLayerSettings)
+  if (!sourceLayers || typeof sourceLayers !== 'object') return target
+  const layers = { ...target.layers }
+  for (const type of Object.keys(layers)) {
+    const src = sourceLayers[type]
+    if (!src || typeof src !== 'object') continue
+    const next = { ...layers[type] }
+    for (const field of LAYER_STYLE_FIELDS) {
+      const value = src[field]
+      if (field === 'opacity') {
+        const n = Number(value)
+        if (Number.isFinite(n)) next.opacity = Math.max(0, Math.min(1, n))
+      } else if (field === 'color') {
+        if (typeof value === 'string' && value) next.color = value
+      } else {
+        const n = Number(value)
+        if (Number.isFinite(n) && n > 0) next[field] = n
+      }
+    }
+    layers[type] = next
+  }
+  return { ...target, layers }
+}
+
+function annotationLayerType(annotation, curves) {
+  if (annotation?.layer_type) return annotation.layer_type
+  const curve = (curves || []).find(c => String(c.id) === String(annotation?.curve_id))
+  return curve?.curve_type ?? 'PRESSURE'
+}
+
+function collectAnnotationStyleByLayer(annotations, curves) {
+  const stats = new Map()
+  for (const a of annotations || []) {
+    if (!a || a.kind === 'curve_label') continue
+    const layerType = annotationLayerType(a, curves)
+    const entry = stats.get(layerType) ?? { colors: {}, fonts: {} }
+    if (typeof a.color === 'string' && a.color) {
+      entry.colors[a.color] = (entry.colors[a.color] ?? 0) + 1
+    }
+    const fontSize = Number(a.font_size)
+    if (Number.isFinite(fontSize) && fontSize > 0) {
+      entry.fonts[fontSize] = (entry.fonts[fontSize] ?? 0) + 1
+    }
+    stats.set(layerType, entry)
+  }
+  const pickMode = (counts) => Object.entries(counts)
+    .sort((a, b) => b[1] - a[1])[0]?.[0]
+  const result = {}
+  for (const [layerType, entry] of stats) {
+    const color = pickMode(entry.colors)
+    const fontSize = pickMode(entry.fonts)
+    result[layerType] = {
+      ...(color ? { color } : {}),
+      ...(fontSize != null ? { font_size: Number(fontSize) } : {}),
+    }
+  }
+  return result
+}
+
+function applyAnnotationAppearance(annotations, curves, styleByLayer) {
+  if (!Array.isArray(annotations) || !Object.keys(styleByLayer).length) {
+    return { annotations, changed: false }
+  }
+  let changed = false
+  const next = annotations.map(a => {
+    if (!a || a.kind === 'curve_label') return a
+    const style = styleByLayer[annotationLayerType(a, curves)]
+    if (!style) return a
+    const patch = {}
+    if (style.color && a.color !== style.color) patch.color = style.color
+    if (style.font_size != null && Number(a.font_size) !== style.font_size) {
+      patch.font_size = style.font_size
+    }
+    if (!Object.keys(patch).length) return a
+    changed = true
+    return { ...a, ...patch }
+  })
+  return { annotations: next, changed }
+}
 
 export default function FanChartEditorPanel({
   editor,
@@ -61,6 +149,11 @@ export default function FanChartEditorPanel({
   })
   const [showLayoutAllConfirm, setShowLayoutAllConfirm] = useState(false)
   const cachedOcrItems = editor.backgroundImage ? getCachedOcr(editor.backgroundImage) : []
+  const activePlotScale = editor.plotScale
+    && editor.selectedChart
+    && String(editor.plotScale.chartKey) === String(editor.selectedChart.id)
+    ? editor.plotScale
+    : null
 
   const getChartSvg = () => editor.chartBoxRef?.current?.querySelector('svg') || null
   const exportBaseName = () => safeExportFileName(
@@ -288,6 +381,7 @@ export default function FanChartEditorPanel({
         y_min: updates.y_min,
         y_max: updates.y_max,
         scale_type: updates.scale_type,
+        scale_ratio: updates.scale_ratio ?? null,
         x_label: updates.x_label,
         y_label: updates.y_label,
         x_scale_factor: updates.x_scale_factor ?? 1.0,
@@ -301,28 +395,88 @@ export default function FanChartEditorPanel({
     }
   }
 
-  const handleAxisApplyAll = (updates) => {
-    // Применяем метаданные ко всем графикам в списке
-    editor.charts.forEach(chart => {
-      if (String(chart.id).startsWith('new_')) return
-      selectionApi.fanChartSave(chart.id, {
-        x_min: updates.x_min,
-        x_max: updates.x_max,
-        y_min: updates.y_min,
-        y_max: updates.y_max,
-        scale_type: updates.scale_type,
-        x_label: updates.x_label,
-        y_label: updates.y_label,
-        x_scale_factor: updates.x_scale_factor ?? 1.0,
-        y_scale_factor: updates.y_scale_factor ?? 1.0,
-        display_factor_x: updates.display_factor_x ?? 1.0,
-        display_factor_y: updates.display_factor_y ?? 1.0,
-        axes: updates.axes,
-        // curves не передаём
+  const handleAxisApplyAll = async (updates) => {
+    // Массово копируем ТОЛЬКО оформление: стиль осей/сетки, цвета, толщины
+    // и шрифты слоёв/меток, цвета и шрифты выносок. Диапазоны, масштабы,
+    // подложка, калибровка, метаданные и данные кривых каждого графика
+    // остаются его собственными.
+    const targetCharts = editor.charts.filter(chart => !String(chart.id).startsWith('new_'))
+    const selectedId = editor.selectedChart?.id
+    const isSameChart = (chart) => selectedId != null && String(chart.id) === String(selectedId)
+    const axesStyle = updates.axesStyle ?? updates.axes?.style ?? null
+    const sourceLayerSettings = updates.layerSettings ?? editor.layerSettings ?? null
+    const sourceLayers = sourceLayerSettings?.layers ?? {}
+    const annotationStyles = collectAnnotationStyleByLayer(editor.annotations, editor.chartData)
+
+    const saveStyleForChart = async (chart) => {
+      try {
+        if (isSameChart(chart)) {
+          const currentAxes = normalizeAxes(editor.axes, {
+            xDomain: editor.xDomain,
+            yDomain: editor.yDomain,
+            scaleType: editor.scaleType,
+            xLabel: editor.selectedChart?.x_label,
+            yLabel: editor.selectedChart?.y_label,
+          })
+          const nextAxes = withAxisStyle(currentAxes, axesStyle)
+          const nextLayers = mergeLayerAppearance(editor.layerSettings, sourceLayers)
+          editor.setAxes(nextAxes)
+          await selectionApi.fanChartSave(chart.id, {
+            axes: nextAxes,
+            layer_settings: nextLayers,
+          })
+          return
+        }
+        const detailRes = await selectionApi.fanChartDetail(chart.id)
+        if (!detailRes?.ok || !detailRes.data) return
+        const detail = detailRes.data
+        const xRatio = (detail.x_scale_factor ?? 1.0) / (detail.display_factor_x ?? 1.0)
+        const yRatio = (detail.y_scale_factor ?? 1.0) / (detail.display_factor_y ?? 1.0)
+        const baseAxes = normalizeAxes(detail.axes, {
+          xDomain: detail.xDomain ?? [
+            (detail.x_min ?? 0.3) * xRatio,
+            (detail.x_max ?? 2) * xRatio,
+          ],
+          yDomain: detail.yDomain ?? [
+            (detail.y_min ?? 60) * yRatio,
+            (detail.y_max ?? 1000) * yRatio,
+          ],
+          scaleType: detail.scale_type ?? detail.scaleType ?? 'log',
+          xLabel: detail.x_label,
+          yLabel: detail.y_label,
+        })
+        const nextAxes = withAxisStyle(baseAxes, axesStyle)
+        const nextLayers = mergeLayerAppearance(detail.layer_settings, sourceLayers)
+        const annotationResult = applyAnnotationAppearance(
+          detail.annotations,
+          detail.curves,
+          annotationStyles,
+        )
+        const payload = {
+          axes: nextAxes,
+          layer_settings: nextLayers,
+        }
+        if (annotationResult.changed) payload.annotations = annotationResult.annotations
+        await selectionApi.fanChartSave(chart.id, payload)
+      } catch {
+        // Ошибка одного графика не должна мешать остальным.
+      }
+    }
+
+    await Promise.all(targetCharts.map(saveStyleForChart))
+
+    // Если текущий график ещё не сохранён (new_...), обновляем его локальные оси.
+    const selectedInTargets = targetCharts.some(isSameChart)
+    if (!selectedInTargets && editor.selectedChart) {
+      const currentAxes = normalizeAxes(editor.axes, {
+        xDomain: editor.xDomain,
+        yDomain: editor.yDomain,
+        scaleType: editor.scaleType,
+        xLabel: editor.selectedChart?.x_label,
+        yLabel: editor.selectedChart?.y_label,
       })
-    })
-    if (updates.axes) editor.setAxes(updates.axes)
-    editor.setSelectedChart(prev => ({ ...prev, ...updates }))
+      editor.setAxes(withAxisStyle(currentAxes, axesStyle))
+    }
   }
 
   return (
@@ -518,11 +672,14 @@ export default function FanChartEditorPanel({
                       Оси графика
                     </div>
                     <AxisSettingsPanel
+                      key={String(editor.selectedChart?.id ?? 'chart')}
                       chart={editor.selectedChart}
                       axes={editor.axes}
                       layerSettings={editor.layerSettings}
                       onApply={handleAxisApply}
                       onApplyAll={handleAxisApplyAll}
+                      applyAllCount={editor.charts.filter(c => !String(c.id).startsWith('new_')).length}
+                      plotScale={activePlotScale}
                     />
                   </div>
                 )}
@@ -802,8 +959,8 @@ export default function FanChartEditorPanel({
               </div>
 
               <div ref={editor.chartBoxRef}
-                className="min-h-0 overflow-hidden"
-                style={{ height: editor.chartHeight, minHeight: 400 }}>
+                className="min-h-0 overflow-auto"
+                style={{ height: editor.chartHeight + 18, minHeight: 418 }}>
                 <FanChartEditor
                   width={editor.chartWidth}
                   height={editor.chartHeight}
@@ -864,6 +1021,7 @@ export default function FanChartEditorPanel({
                   }}
                   onPickOcrAt={handlePickOcrAt}
                   chartKey={editor.selectedChart?.id}
+                  onPlotScaleChange={editor.handlePlotScaleChange}
                 />
               </div>
 

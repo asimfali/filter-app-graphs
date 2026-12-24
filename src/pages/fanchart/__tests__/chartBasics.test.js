@@ -85,6 +85,20 @@ describe('chartConfig — нормализация', () => {
     expect(axes.layer_axes.TIP_SPEED).toEqual({ x_axis: 'x', y_axis: 'y' })
   })
 
+  it('сохраняет зафиксированный масштаб px_per_unit на осях', () => {
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10, px_per_unit: 120 },
+        { id: 'y', orientation: 'left', scale_type: 'log', min: 1, max: 100, px_per_unit: 45 },
+        { id: 'x2', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10, px_per_unit: -5 },
+      ],
+    })
+    expect(axes.items.find(a => a.id === 'x').px_per_unit).toBe(120)
+    expect(axes.items.find(a => a.id === 'y').px_per_unit).toBe(45)
+    expect(axes.items.find(a => a.id === 'x2').px_per_unit).toBeUndefined()
+  })
+
   it('layerSettings: мержит частичные значения, ограничивает opacity и добавляет недостающие слои', () => {
     const ls = normalizeLayerSettings({
       order: ['EFFICIENCY'],
@@ -285,6 +299,21 @@ describe('chartMath — шкалы, zoom, калибровка', () => {
       y: { scale_type: 'linear', refs: [{ px: 0, value: 10 }, { px: 200, value: 0 }] },
     }
     expect(calibrationAspectRatio(calibration, xAxis, yAxis)).toBeCloseTo(0.5)
+  })
+
+  it('пропорции поля по калибровке не зависят от изменения границ осей', () => {
+    const calibration = {
+      version: 1, image_width: 300, image_height: 400,
+      plot_px: { left: 10, right: 210, top: 20, bottom: 320 },
+      x: { scale_type: 'log', refs: [{ px: 10, value: 1 }, { px: 210, value: 10 }] },
+      y: { scale_type: 'log', refs: [{ px: 320, value: 100 }, { px: 20, value: 1000 }] },
+    }
+    const yAxis = { scale_type: 'log', min: 100, max: 1000 }
+    const narrowX = { scale_type: 'log', min: 1, max: 10 }
+    const wideX = { scale_type: 'log', min: 0.1, max: 100 }
+    // 200x300 px — пропорции области подложки, а не текущих диапазонов.
+    expect(calibrationAspectRatio(calibration, narrowX, yAxis)).toBeCloseTo(200 / 300, 5)
+    expect(calibrationAspectRatio(calibration, wideX, yAxis)).toBeCloseTo(200 / 300, 5)
   })
 
   it('calibrationImageTransform переводит пиксели подложки в экранные координаты', () => {

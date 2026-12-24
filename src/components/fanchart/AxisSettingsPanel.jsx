@@ -10,6 +10,7 @@ import { getPrimaryAxes, isXAxis, isYAxis, formatTick } from '../../pages/fancha
 import { createDerivedTransform } from '../../pages/fanchart/axisTransform'
 import Field from './Field'
 import ExactNumberInput from '../common/ExactNumberInput'
+import ConfirmModal from '../common/ConfirmModal'
 import { parseLocaleNumber } from '../../utils/localeNumber'
 
 function axisLabel(axis) {
@@ -17,7 +18,22 @@ function axisLabel(axis) {
   return axis.label || axis.id
 }
 
-export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply, onApplyAll }) {
+function formatScaleRatio(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n <= 0) return ''
+  return String(Number(n.toFixed(6)))
+}
+
+function effectiveScaleRatio(primaryAxes, chart) {
+  const pxX = Number(primaryAxes?.xAxis?.px_per_unit)
+  const pxY = Number(primaryAxes?.yAxis?.px_per_unit)
+  if (pxX > 0 && pxY > 0) return formatScaleRatio(pxX / pxY)
+  return formatScaleRatio(chart?.scale_ratio)
+}
+
+export default function AxisSettingsPanel({
+  chart, axes, layerSettings, onApply, onApplyAll, applyAllCount = null, plotScale = null,
+}) {
   const resolvedAxesProp = useMemo(() => normalizeAxes(
     axes?.items?.length ? axes : chart?.axes,
     {
@@ -32,6 +48,7 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
   const primary = useMemo(() => getPrimaryAxes(resolvedAxesProp), [resolvedAxesProp])
   const [axesConfig, setAxesConfig] = useState(resolvedAxesProp)
   const [axesError, setAxesError] = useState(null)
+  const [pendingApplyAll, setPendingApplyAll] = useState(null)
 
   const [form, setForm] = useState({
     xMin: String(chart.x_min ?? chart.xDomain?.[0] ?? 0.3),
@@ -40,7 +57,7 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
     yMax: String(chart.y_max ?? chart.yDomain?.[1] ?? 1000),
     xScaleType: primary.xAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
     yScaleType: primary.yAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
-    scaleRatio: String(chart.scale_ratio ?? ''),
+    scaleRatio: effectiveScaleRatio(primary, chart),
     xLabel: chart.x_label ?? primary.xAxis?.label ?? 'Q, тыс.м³/ч',
     yLabel: chart.y_label ?? primary.yAxis?.label ?? 'Pv, Па',
     xScaleFactor: chart.x_scale_factor ?? 1.0,
@@ -65,7 +82,7 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
       yMax: String(chart.y_max ?? chart.yDomain?.[1] ?? 1000),
       xScaleType: primary.xAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
       yScaleType: primary.yAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
-      scaleRatio: String(chart.scale_ratio ?? ''),
+      scaleRatio: effectiveScaleRatio(primary, chart),
       xLabel: chart.x_label ?? primary.xAxis?.label ?? 'Q, тыс.м³/ч',
       yLabel: chart.y_label ?? primary.yAxis?.label ?? 'Pv, Па',
       xScaleFactor: chart.x_scale_factor ?? 1.0,
@@ -98,35 +115,49 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
   }
 
   const setAxisScaleType = (id, scaleType) => {
-    setAxesConfig(prev => ({
-      ...prev,
-      items: prev.items.map(a => {
-        if (a.id !== id) return a
-        if (scaleType !== 'piecewise') {
-          const next = { ...a, scale_type: scaleType }
-          delete next.piecewise
+    setAxesConfig(prev => {
+      const target = prev.items.find(a => a.id === id)
+      const resetPrimaryScales = target?.scale_type !== scaleType
+        && (id === prev.primary_x || id === prev.primary_y)
+      return {
+        ...prev,
+        items: prev.items.map(a => {
+          const base = resetPrimaryScales && (a.id === prev.primary_x || a.id === prev.primary_y)
+            ? (() => {
+              const rest = { ...a }
+              delete rest.px_per_unit
+              return rest
+            })()
+            : a
+          if (base.id !== id) return base
+          if (scaleType !== 'piecewise') {
+            const next = { ...base, scale_type: scaleType }
+            delete next.piecewise
+            if (base.scale_type !== scaleType) delete next.px_per_unit
+            return next
+          }
+          if (base.piecewise) return { ...base, scale_type: 'piecewise' }
+          const min = Number(base.min)
+          const max = Number(base.max)
+          const mid = Number.isFinite(min) && Number.isFinite(max) && min < max
+            ? (scaleType === 'log' && min > 0 && max > 0 ? Math.sqrt(min * max) : (min + max) / 2)
+            : max
+          const next = {
+            ...base,
+            scale_type: 'piecewise',
+            piecewise: {
+              break_value: mid,
+              break_fraction: 0.25,
+              low_scale_type: 'linear',
+              high_scale_type: 'log',
+            },
+          }
+          delete next.step_value
+          delete next.px_per_unit
           return next
-        }
-        if (a.piecewise) return { ...a, scale_type: 'piecewise' }
-        const min = Number(a.min)
-        const max = Number(a.max)
-        const mid = Number.isFinite(min) && Number.isFinite(max) && min < max
-          ? (scaleType === 'log' && min > 0 && max > 0 ? Math.sqrt(min * max) : (min + max) / 2)
-          : max
-        const next = {
-          ...a,
-          scale_type: 'piecewise',
-          piecewise: {
-            break_value: mid,
-            break_fraction: 0.25,
-            low_scale_type: 'linear',
-            high_scale_type: 'log',
-          },
-        }
-        delete next.step_value
-        return next
-      }),
-    }))
+        }),
+      }
+    })
   }
 
   const updatePiecewise = (id, patch) => {
@@ -256,10 +287,36 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
   }
 
   const buildNextAxes = ({
-    xMin, xMax, yMin, yMax, xScaleType, yScaleType,
+    xMin, xMax, yMin, yMax, xScaleType, yScaleType, scaleRatio,
     axisWidth, gridMajorWidth, gridMinorWidth,
     arrowLength, arrowWidth, axisLabelFont, axisTickFont,
   }) => {
+    const currentPrimaryX = axesConfig.items.find(axis => axis.id === axesConfig.primary_x)
+    const currentPrimaryY = axesConfig.items.find(axis => axis.id === axesConfig.primary_y)
+    const resetPrimaryScales = (currentPrimaryX && currentPrimaryX.scale_type !== xScaleType)
+      || (currentPrimaryY && currentPrimaryY.scale_type !== yScaleType)
+    const lockScale = (axis, fromPlot) => {
+      if (resetPrimaryScales) return undefined
+      const existing = Number(axis?.px_per_unit)
+      if (Number.isFinite(existing) && existing > 0) return existing
+      const current = Number(fromPlot)
+      if (Number.isFinite(current) && current > 0) return current
+      return undefined
+    }
+    let nextScaleX = lockScale(currentPrimaryX, plotScale?.x)
+    let nextScaleY = lockScale(currentPrimaryY, plotScale?.y)
+    const ratio = Number(scaleRatio)
+    if (Number.isFinite(ratio) && ratio > 0) {
+      const currentRatio = nextScaleX > 0 && nextScaleY > 0 ? nextScaleX / nextScaleY : null
+      // Поле показывает текущее соотношение округлённым; если его не меняли,
+      // не пересчитываем масштаб X, чтобы не копить дрейф округления.
+      const ratioUnchanged = currentRatio != null
+        && Math.abs(currentRatio - ratio) <= 1e-6 * Math.max(1, currentRatio)
+      if (!ratioUnchanged) {
+        if (nextScaleY > 0) nextScaleX = nextScaleY * ratio
+        else if (nextScaleX > 0) nextScaleY = nextScaleX / ratio
+      }
+    }
     const next = {
       ...axesConfig,
       style: {
@@ -280,6 +337,8 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
             label: form.xLabel, unit: axis.unit,
           }
           if (xScaleType !== 'piecewise') delete nextAxis.piecewise
+          if (nextScaleX > 0) nextAxis.px_per_unit = nextScaleX
+          else delete nextAxis.px_per_unit
           return nextAxis
         }
         if (axis.id === axesConfig.primary_y) {
@@ -289,6 +348,8 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
             label: form.yLabel, unit: axis.unit,
           }
           if (yScaleType !== 'piecewise') delete nextAxis.piecewise
+          if (nextScaleY > 0) nextAxis.px_per_unit = nextScaleY
+          else delete nextAxis.px_per_unit
           return nextAxis
         }
         return axis
@@ -338,13 +399,17 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
       .some(v => !Number.isFinite(v) || v <= 0)) return null
     if (form.xScaleType === 'log' && (xMin <= 0 || xMax <= 0)) return null
     if (form.yScaleType === 'log' && (yMin <= 0 || yMax <= 0)) return null
+    const scaleRatio = String(form.scaleRatio ?? '').trim() !== ''
+      ? parseLocaleNumber(form.scaleRatio)
+      : null
+    if (scaleRatio != null && !(Number.isFinite(scaleRatio) && scaleRatio > 0)) return null
     return {
       xMin, xMax, yMin, yMax,
       axisWidth, gridMajorWidth, gridMinorWidth,
       arrowLength, arrowWidth, axisLabelFont, axisTickFont,
       xScaleType: form.xScaleType,
       yScaleType: form.yScaleType,
-      scaleRatio: form.scaleRatio !== '' ? parseLocaleNumber(form.scaleRatio) : null,
+      scaleRatio,
       xSF: parseLocaleNumber(form.xScaleFactor),
       ySF: parseLocaleNumber(form.yScaleFactor),
       dFX: parseLocaleNumber(form.displayFactorX),
@@ -387,35 +452,39 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
     })
   }
 
-  const handleApplyAll = () => {
-    const parsed = parseForm()
-    if (!parsed) return
-    const nextAxes = buildNextAxes(parsed)
-    const derivedError = validateDerivedAxes(nextAxes)
-    if (derivedError) {
-      setAxesError(derivedError)
-      return
+  const buildAxisStyle = () => {
+    const fallback = axesConfig.style ?? {}
+    const num = (raw, fallbackValue) => {
+      const n = parseLocaleNumber(raw)
+      return Number.isFinite(n) && n > 0 ? n : fallbackValue
     }
-    if (!validateAxes(nextAxes)) {
-      setAxesError('Проверьте границы и шкалы осей')
-      return
+    return {
+      ...fallback,
+      axis_line_width: num(form.axisWidth, fallback.axis_line_width ?? 1),
+      grid_major_width: num(form.gridMajorWidth, fallback.grid_major_width ?? 1),
+      grid_minor_width: num(form.gridMinorWidth, fallback.grid_minor_width ?? 0.5),
+      axis_arrow_length: num(form.arrowLength, fallback.axis_arrow_length ?? 8),
+      axis_arrow_width: num(form.arrowWidth, fallback.axis_arrow_width ?? 7),
+      axis_label_font_size: num(form.axisLabelFont, fallback.axis_label_font_size ?? 12),
+      axis_tick_font_size: num(form.axisTickFont, fallback.axis_tick_font_size ?? 10),
     }
-    setAxesError(null)
+  }
 
-    onApplyAll?.({
-      x_min: parsed.xMin, x_max: parsed.xMax, y_min: parsed.yMin, y_max: parsed.yMax,
-      scale_type: parsed.yScaleType,
-      scale_ratio: parsed.scaleRatio,
-      x_label: form.xLabel, y_label: form.yLabel,
-      x_scale_factor: parsed.xSF,
-      y_scale_factor: parsed.ySF,
-      display_factor_x: parsed.dFX,
-      display_factor_y: parsed.dFY,
-      axes: nextAxes,
-      xDomain: [parsed.xMin, parsed.xMax],
-      yDomain: [parsed.yMin, parsed.yMax],
-      scaleType: parsed.yScaleType,
+  const handleApplyAll = () => {
+    // Массово копируем только оформление (цвета, шрифты, толщины линий).
+    // Диапазоны, масштабы, подложка, калибровка и метаданные каждого графика
+    // остаются нетронутыми.
+    setAxesError(null)
+    setPendingApplyAll({
+      axesStyle: buildAxisStyle(),
+      layerSettings,
     })
+  }
+
+  const confirmApplyAll = () => {
+    const payload = pendingApplyAll
+    setPendingApplyAll(null)
+    if (payload) onApplyAll?.(payload)
   }
 
   const xAxes = axesConfig.items.filter(isXAxis)
@@ -436,7 +505,7 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
         <Field label={`Q max, ${X_UNITS.find(u => u.factor === form.xScaleFactor)?.label ?? 'тыс.м³/ч'}`} value={form.xMax} onChange={v => set('xMax', v)} />
         <Field label={`Pv min, ${Y_UNITS.find(u => u.factor === form.yScaleFactor)?.label ?? 'Па'}`} value={form.yMin} onChange={v => set('yMin', v)} />
         <Field label={`Pv max, ${Y_UNITS.find(u => u.factor === form.yScaleFactor)?.label ?? 'Па'}`} value={form.yMax} onChange={v => set('yMax', v)} />
-        <Field label="Соотношение масштабов" value={form.scaleRatio} onChange={v => set('scaleRatio', v)} placeholder="напр. 1.5" />
+        <Field label="Соотношение масштабов X : Y" value={form.scaleRatio} onChange={v => set('scaleRatio', v)} placeholder="напр. 1.5" />
       </div>
 
       {/* Строка 2: единицы данных */}
@@ -912,6 +981,14 @@ export default function AxisSettingsPanel({ chart, axes, layerSettings, onApply,
           </div>
         )}
       </div>
+      {pendingApplyAll && (
+        <ConfirmModal
+          message={`Применить только оформление (цвета, шрифты, толщины линий) ко всем графикам списка${applyAllCount != null ? ` (${applyAllCount} шт.)` : ''}? Диапазоны осей, масштабы, подложка, калибровка и метаданные не изменятся. Изменения сразу сохранятся и затронут работу других пользователей.`}
+          danger
+          onConfirm={confirmApplyAll}
+          onCancel={() => setPendingApplyAll(null)}
+        />
+      )}
     </div>
   )
 }
