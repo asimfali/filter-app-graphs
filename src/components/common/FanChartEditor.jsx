@@ -16,6 +16,7 @@ import {
   LAYER_LABELS,
 } from '../../pages/fanchart/chartConfig'
 import {
+  axisScaleSpan,
   calibrationAspectRatio,
   calibrationImageTransform,
   clampToDomain,
@@ -150,6 +151,7 @@ export default function FanChartEditor({
   onDeletePoint = null,
   chartKey = null,
   onBeforeEdit = null,
+  onPlotScaleChange = null,
   snapEnabled = false,
 }) {
   const resolvedAxes = useMemo(() => normalizeAxes(
@@ -190,14 +192,57 @@ export default function FanChartEditor({
     }
   }, [rightMargin, resolvedAxes])
 
-  const margin = useMemo(() => {
+  const layout = useMemo(() => {
+    const { xAxis, yAxis } = getPrimaryAxes(resolvedAxes)
+    const spanX = axisScaleSpan(xAxis)
+    const spanY = axisScaleSpan(yAxis)
+    const storedScaleX = Number(xAxis?.px_per_unit)
+    const storedScaleY = Number(yAxis?.px_per_unit)
+
+    // Зафиксированный масштаб осей: при изменении min/max размеры поля
+    // расширяются/сжимаются пропорционально диапазону, а пиксели на единицу
+    // данных остаются прежними (кривые не сжимаются).
+    if (storedScaleX > 0 && storedScaleY > 0) {
+      const w = Math.max(10, spanX * storedScaleX)
+      const h = Math.max(10, spanY * storedScaleY)
+      return {
+        margin: baseMargin,
+        width: baseMargin.left + w + baseMargin.right,
+        height: baseMargin.top + h + baseMargin.bottom,
+        scaleX: storedScaleX,
+        scaleY: storedScaleY,
+      }
+    }
+
     // Пропорции поля задаёт калибровка подложки и без её показа (режим
     // просмотра, скрытая подложка): иначе график «разъезжается» при
-    // переключении редактор ↔ просмотр.
-    if (!backgroundImage || !backgroundCalibration) return baseMargin
-    const { xAxis, yAxis } = getPrimaryAxes(resolvedAxes)
+    // переключении редактор ↔ просмотр. При этом поле занимает всю доступную
+    // ширину (картинка увеличивается целиком), а не остаётся маленьким
+    // островком; по высоте SVG подстраивается под содержимое, без пустой
+    // белой полосы снизу.
+    if (!backgroundImage || !backgroundCalibration) {
+      const w = Math.max(10, width - baseMargin.left - baseMargin.right)
+      const h = Math.max(10, height - baseMargin.top - baseMargin.bottom)
+      return {
+        margin: baseMargin,
+        width,
+        height,
+        scaleX: w / spanX,
+        scaleY: h / spanY,
+      }
+    }
     const targetAspect = calibrationAspectRatio(backgroundCalibration, xAxis, yAxis)
-    if (!targetAspect) return baseMargin
+    if (!targetAspect) {
+      const w = Math.max(10, width - baseMargin.left - baseMargin.right)
+      const h = Math.max(10, height - baseMargin.top - baseMargin.bottom)
+      return {
+        margin: baseMargin,
+        width,
+        height,
+        scaleX: w / spanX,
+        scaleY: h / spanY,
+      }
+    }
     const availW = Math.max(10, width - baseMargin.left - baseMargin.right)
     const availH = Math.max(10, height - baseMargin.top - baseMargin.bottom)
     let w = availW
@@ -208,17 +253,35 @@ export default function FanChartEditor({
       h = availW / targetAspect
     }
     const extraX = Math.max(0, (availW - w) / 2)
-    const extraY = Math.max(0, (availH - h) / 2)
     return {
-      left: baseMargin.left + extraX,
-      right: baseMargin.right + extraX,
-      top: baseMargin.top + extraY,
-      bottom: baseMargin.bottom + extraY,
+      margin: {
+        left: baseMargin.left + extraX,
+        right: baseMargin.right + extraX,
+        top: baseMargin.top,
+        bottom: baseMargin.bottom,
+      },
+      width,
+      height: Math.max(10, baseMargin.top + h + baseMargin.bottom),
+      scaleX: w / spanX,
+      scaleY: h / spanY,
     }
   }, [baseMargin, backgroundImage, backgroundCalibration, resolvedAxes, width, height])
 
-  const innerW = Math.max(10, width - margin.left - margin.right)
-  const innerH = Math.max(10, height - margin.top - margin.bottom)
+  const {
+    margin,
+    width: renderWidth,
+    height: renderHeight,
+    scaleX: plotScaleX,
+    scaleY: plotScaleY,
+  } = layout
+  const innerW = Math.max(10, renderWidth - margin.left - margin.right)
+  const innerH = Math.max(10, renderHeight - margin.top - margin.bottom)
+
+  useEffect(() => {
+    if (!onPlotScaleChange) return
+    if (!(plotScaleX > 0 && plotScaleY > 0)) return
+    onPlotScaleChange({ chartKey, x: plotScaleX, y: plotScaleY })
+  }, [onPlotScaleChange, chartKey, plotScaleX, plotScaleY])
 
   const curvesRef = useRef(curves)
   useEffect(() => { curvesRef.current = curves }, [curves])
@@ -246,6 +309,7 @@ export default function FanChartEditor({
   )
   const { scales, baseScales } = viewInfo
   const { xAxis: primaryXAxis, yAxis: primaryYAxis } = getPrimaryAxes(resolvedAxes)
+  const isViewZoomed = view.k > 1 || view.x0 !== 0 || view.y0 !== 0
   const primaryXScale = scales[primaryXAxis?.id]
   const primaryYScale = scales[primaryYAxis?.id]
   const measureText = useMemo(() => createTextMeasurer(), [])
@@ -607,6 +671,13 @@ export default function FanChartEditor({
           anchorData = { x: override.anchor.x, y: override.anchor.y }
         }
       }
+      // Якорь метки вне видимого поля (после zoom/pan) — не рисуем стрелку
+      // и подпись, иначе они «улетают» в поля графика.
+      if (
+        anchorSx < 0 || anchorSx > innerW || anchorSy < 0 || anchorSy > innerH
+      ) {
+        return
+      }
       items.push({
         id: curve.id, curve, sx, sy, anchorSx, anchorSy, anchorData,
         labelSx, labelScreenY, fixed,
@@ -634,7 +705,7 @@ export default function FanChartEditor({
     }
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [curves, resolvedAxes, scales, resolvedLayerSettings, innerH, curveLabelOverrides])
+  }, [curves, resolvedAxes, scales, resolvedLayerSettings, innerW, innerH, curveLabelOverrides])
 
   const lastLayoutRequestRef = useRef(null)
 
@@ -1048,7 +1119,10 @@ export default function FanChartEditor({
   )
 
   return (
-    <div className="bg-white rounded-xl border border-gray-200 p-2 w-full relative">
+    <div
+      className="bg-white rounded-xl border border-gray-200 p-2 relative shrink-0"
+      style={{ width: renderWidth + 18 }}
+    >
       <div className="absolute top-3 right-3 z-10 flex items-center gap-1">
         <button
           type="button"
@@ -1071,8 +1145,8 @@ export default function FanChartEditor({
       </div>
       <svg
         ref={svgRef}
-        width={width}
-        height={height}
+        width={renderWidth}
+        height={renderHeight}
         className="font-gost"
         style={{ touchAction: 'none' }}
       >
@@ -1422,6 +1496,9 @@ export default function FanChartEditor({
                 onUpdate={onUpdateAnnotation}
                 onBeforeEdit={onBeforeEdit}
                 measureText={measureText}
+                plotWidth={innerW}
+                plotHeight={innerH}
+                zoomed={isViewZoomed}
               />
             </g>
           )}
@@ -1444,6 +1521,16 @@ export default function FanChartEditor({
                 showLeader: true,
                 measureText,
               })
+              if (
+                isViewZoomed
+                && (
+                  geometry.boxX < 0 || geometry.boxY < 0
+                  || geometry.boxX + geometry.boxW > innerW
+                  || geometry.boxY + geometry.boxH > innerH
+                )
+              ) {
+                return null
+              }
               const labelW = geometry.boxW
               const labelH = geometry.boxH
               const canDrag = Boolean(

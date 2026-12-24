@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import FanChartPage from '../FanChartPage';
 import { selectionApi } from '../../../api/selection';
@@ -271,6 +271,145 @@ describe('FanChartPage — настройки осей', () => {
         await user.click(screen.getByText('Применить'));
 
         expect(selectionApi.fanChartSave).not.toHaveBeenCalled();
+    });
+
+    it('«Применить ко всем» спрашивает подтверждение и копирует только оформление, не меняя данные графиков', async () => {
+        const user = userEvent.setup();
+        selectionApi.fanChartSave.mockResolvedValue(ok({ success: true }));
+        const sourceListItem = {
+            ...listItemWithCurves,
+            curves: undefined,
+            annotations: undefined,
+        };
+        const sourceDetail = {
+            ...listItemWithCurves,
+            x_min: 0.3,
+            x_max: 2,
+            y_min: 60,
+            y_max: 1000,
+            annotations: [{
+                id: 'a-source', kind: 'annotation', text: 'Source', curve_id: 10,
+                anchor: { x: 1, y: 150 }, label: { x: 1.2, y: 180 },
+                color: '#00aa55', font_size: 18, show_leader: true, layer_type: 'POWER',
+            }],
+        };
+        const second = {
+            ...listItemWithCurves,
+            id: 3,
+            product_external_id: 'ВО-3.6',
+            curves: undefined,
+        };
+        const targetDetail = {
+            id: 3, product_external_id: 'ВО-3.6', d_ratio: 0.9, temperature: 30,
+            source_page: 5, rpm: null,
+            x_min: 5, x_max: 25, y_min: 400, y_max: 5000, scale_type: 'log',
+            scale_ratio: 1.7,
+            x_label: 'Q, own', y_label: 'Pv, own',
+            x_scale_factor: 1, y_scale_factor: 1, display_factor_x: 1, display_factor_y: 1,
+            axes: {
+                primary_x: 'x', primary_y: 'y',
+                items: [
+                    { id: 'x', orientation: 'bottom', label: 'Q, own', scale_type: 'log', min: 5, max: 25, px_per_unit: 111 },
+                    { id: 'y', orientation: 'left', label: 'Pv, own', scale_type: 'log', min: 400, max: 5000, px_per_unit: 222 },
+                ],
+                layer_axes: {},
+                style: {
+                    axis_line_width: 9, grid_major_width: 9, grid_minor_width: 9,
+                    axis_arrow_length: 1, axis_arrow_width: 1,
+                    axis_label_font_size: 9, axis_tick_font_size: 9,
+                },
+            },
+            layer_settings: {
+                order: ['POWER', 'PRESSURE'],
+                layers: {
+                    POWER: {
+                        visible: false, locked: true, prefix: 'W=', suffix: 'W',
+                        color: '#000000', opacity: 0.2, line_width: 1.1,
+                        label_font_size: 7, label_line_width: 0.3,
+                    },
+                },
+            },
+            annotations: [
+                {
+                    id: 'a-target', kind: 'annotation', text: 'Target', curve_id: 20,
+                    anchor: { x: 6, y: 500 }, label: { x: 7, y: 600 },
+                    color: '#000000', font_size: 7, show_leader: true, layer_type: 'POWER',
+                },
+                {
+                    id: 'cl-target', kind: 'curve_label', text: '', curve_id: 20,
+                    anchor: { x: 6, y: 500 }, label: { x: 6.5, y: 550 },
+                    color: '#000000', font_size: 7, show_leader: true, layer_type: 'POWER',
+                },
+            ],
+            curves: [{ id: 20, curve_type: 'POWER', label: 'N', points: [] }],
+            background_calibration: { keep: true },
+        };
+        selectionApi.fanChartDetail.mockImplementation((id) => {
+            if (Number(id) === 1) return Promise.resolve(ok(sourceDetail));
+            if (Number(id) === 3) return Promise.resolve(ok(targetDetail));
+            return Promise.resolve({ ok: false });
+        });
+        await search(user, [sourceListItem, second]);
+        await user.click(screen.getAllByText(/D = 1 D/)[0]);
+        await screen.findByTestId('fan-chart-editor-stub');
+        await user.click(screen.getByText('⚙ Оси'));
+
+        const axisWidth = document.querySelector('[data-axis-line-width="true"]');
+        const axisFont = document.querySelector('[data-axis-label-font-size="true"]');
+        fireEvent.change(axisWidth, { target: { value: '4' } });
+        fireEvent.change(axisFont, { target: { value: '22' } });
+        await user.click(screen.getByText('Применить ко всем'));
+
+        expect(selectionApi.fanChartSave).not.toHaveBeenCalled();
+        expect(screen.getByText(/затронут работу других пользователей/)).toBeInTheDocument();
+
+        await user.click(screen.getByText('Подтвердить'));
+        await waitFor(() => expect(selectionApi.fanChartSave).toHaveBeenCalledTimes(2));
+        const savedIds = selectionApi.fanChartSave.mock.calls.map(call => call[0]).sort()
+        expect(savedIds).toEqual([1, 3])
+        const targetCall = selectionApi.fanChartSave.mock.calls.find(call => call[0] === 3)
+        const targetPayload = targetCall[1]
+        // Данные целевого графика не перезаписываются.
+        expect(targetPayload.x_min).toBeUndefined()
+        expect(targetPayload.scale_ratio).toBeUndefined()
+        expect(targetPayload.x_label).toBeUndefined()
+        expect(targetPayload.curves).toBeUndefined()
+        expect(targetPayload.background_calibration).toBeUndefined()
+        // Диапазоны/масштаб/подписи осей у цели свои.
+        const targetX = targetPayload.axes.items.find(a => a.id === 'x')
+        const targetY = targetPayload.axes.items.find(a => a.id === 'y')
+        expect(targetX).toMatchObject({ min: 5, max: 25, px_per_unit: 111, label: 'Q, own' })
+        expect(targetY).toMatchObject({ min: 400, max: 5000, px_per_unit: 222, label: 'Pv, own' })
+        // Оформление осей скопировано.
+        expect(targetPayload.axes.style).toMatchObject({
+            axis_line_width: 4,
+            axis_label_font_size: 22,
+        })
+        // Оформление слоёв скопировано, а видимость/блокировка/префиксы свои.
+        const targetPower = targetPayload.layer_settings.layers.POWER
+        expect(targetPower).toMatchObject({
+            visible: false, locked: true, prefix: 'W=', suffix: 'W',
+            color: '#0072b6', opacity: 1, line_width: 2.5,
+            label_font_size: 10, label_line_width: 0.75,
+        })
+        expect(targetPayload.layer_settings.order.slice(0, 2)).toEqual(['POWER', 'PRESSURE'])
+        // Оформление выноски скопировано, текст/позиции сохранены.
+        expect(targetPayload.annotations).toHaveLength(2)
+        expect(targetPayload.annotations[0]).toMatchObject({
+            id: 'a-target', text: 'Target', anchor: { x: 6, y: 500 },
+            label: { x: 7, y: 600 }, color: '#00aa55', font_size: 18,
+        })
+        expect(targetPayload.annotations[1]).toMatchObject({
+            id: 'cl-target', kind: 'curve_label', color: '#000000', font_size: 7,
+        })
+        // Текущий (исходный) график сохраняется тоже только со стилем/осями.
+        const sourceCall = selectionApi.fanChartSave.mock.calls.find(call => call[0] === 1)
+        expect(sourceCall[1].axes.style).toMatchObject({
+            axis_line_width: 4,
+            axis_label_font_size: 22,
+        })
+        expect(sourceCall[1].x_min).toBeUndefined()
+        expect(sourceCall[1].curves).toBeUndefined()
     });
 });
 

@@ -667,6 +667,48 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.chartWidth).toBeGreaterThan(0)
   })
 
+  it('legacy scale_ratio не сжимает поле: используется вся доступная ширина', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    act(() => { result.current.setCharts([chart1]) })
+    await act(async () => {
+      await result.current.handleSelectChart({ ...chart1, scale_ratio: 2.476 })
+    })
+    const available = Math.min(window.innerWidth, 1536) - 48 - 248 - 18
+    expect(result.current.chartWidth).toBe(available)
+  })
+
+  it('при загрузке графика сразу фиксирует стартовый масштаб в осях', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => {
+      await result.current.handleSelectChart({ ...chart1, id: 1 })
+    })
+    const xAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_x)
+    const yAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_y)
+    expect(xAxis.px_per_unit).toBeGreaterThan(0)
+    expect(yAxis.px_per_unit).toBeGreaterThan(0)
+  })
+
+  it('при загрузке учитывает сохранённое соотношение масштабов X:Y', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    await act(async () => {
+      await result.current.handleSelectChart({ ...chart1, id: 1, scale_ratio: 2 })
+    })
+    const xAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_x)
+    const yAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_y)
+    expect(xAxis.px_per_unit / yAxis.px_per_unit).toBeCloseTo(2, 5)
+  })
+
+  it('хранит масштаб поля для фиксации в осях и сбрасывает его при смене графика', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    act(() => { result.current.handlePlotScaleChange({ chartKey: 1, x: 100, y: 50 }) })
+    expect(result.current.plotScale).toEqual({ chartKey: 1, x: 100, y: 50 })
+    act(() => { result.current.setCharts([chart1]) })
+    await act(async () => {
+      await result.current.handleSelectChart({ ...chart1, id: 1 })
+    })
+    expect(result.current.plotScale).toBeNull()
+  })
+
   it('загружает сохранённые оси/слои/подложку и позволяет дублировать график', async () => {
     const { result } = renderHook(() => useFanChartData())
     const extended = {

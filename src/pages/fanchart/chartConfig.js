@@ -362,6 +362,10 @@ export function normalizeAxes(raw, fallback = {}) {
     if (!piecewise && stepValueRaw != null && stepValueRaw > 0) {
       normalizedItem.step_value = stepValueRaw
     }
+    const pxPerUnit = Number(item.px_per_unit)
+    if (!derived && Number.isFinite(pxPerUnit) && pxPerUnit > 0) {
+      normalizedItem.px_per_unit = pxPerUnit
+    }
     items.push(normalizedItem)
   }
 

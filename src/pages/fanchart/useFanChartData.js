@@ -1,4 +1,4 @@
-import { useMemo, useRef, useEffect, useState } from 'react'
+import { useCallback, useMemo, useRef, useEffect, useState } from 'react'
 import { selectionApi } from '../../api/selection'
 import {
   defaultPrimaryAxes,
@@ -13,6 +13,8 @@ import {
   normalizeLayerSettings,
 } from './chartConfig'
 import {
+  axisScaleSpan,
+  calibrationAspectRatio,
   clampToDomain,
   createBaseScales,
   getCalibrationAxisValues,
@@ -185,6 +187,22 @@ export default function useFanChartData() {
   const [pendingNetwork, setPendingNetwork] = useState(null)
   const [showSaveConfirm, setShowSaveConfirm] = useState(false)
   const [showAxisSettings, setShowAxisSettings] = useState(false)
+  // Текущий масштаб поля (px на единицу шкалы X/Y), который сообщает
+  // FanChartEditor. Нужен, чтобы «Применить» зафиксировало его в осях:
+  // изменение min/max тогда расширяет поле, а не сжимает кривые.
+  const [plotScale, setPlotScale] = useState(null)
+  const handlePlotScaleChange = useCallback((next) => {
+    if (!next || !(next.x > 0) || !(next.y > 0)) return
+    setPlotScale(prev => {
+      if (
+        prev
+        && prev.chartKey === next.chartKey
+        && Math.abs(prev.x - next.x) < 1e-9
+        && Math.abs(prev.y - next.y) < 1e-9
+      ) return prev
+      return next
+    })
+  }, [])
 
   // Расширенная конфигурация графика
   const [axes, setAxesState] = useState(() => defaultPrimaryAxes())
@@ -404,6 +422,7 @@ export default function useFanChartData() {
 
   const resetChartExtras = () => {
     setAxesState(defaultPrimaryAxes())
+    setPlotScale(null)
     setLayerSettingsState(getGlobalLayerSettings())
     setAnnotationsState([])
     setSelectedPoint(null)
@@ -463,6 +482,69 @@ export default function useFanChartData() {
           if (rawItem && Object.prototype.hasOwnProperty.call(rawItem, 'temperature')) return axis
           return { ...axis, temperature: chartTemp }
         }),
+      }
+    }
+    // Фиксируем стартовый масштаб поля прямо в осях, не дожидаясь
+    // callback из FanChartEditor: тогда первое же «Применить» с новыми
+    // границами сохранит px_per_unit и расширит поле, а не сожмёт кривые.
+    const { xAxis: primaryXAxis, yAxis: primaryYAxis } = getPrimaryAxes(nextAxes)
+    const hasStoredScale = Number(primaryXAxis?.px_per_unit) > 0
+      && Number(primaryYAxis?.px_per_unit) > 0
+    if (!hasStoredScale) {
+      const measuredWidth = chartBoxRef.current?.clientWidth
+      const fallbackWidth = Math.max(
+        320,
+        Math.min(window.innerWidth || 1024, 1536) - 48 - (charts.length > 0 ? 248 : 0) - 18,
+      )
+      const setupWidth = measuredWidth > 0 ? measuredWidth - 18 : fallbackWidth
+      const setupHeight = Math.max(120, (window.innerHeight || 768) - 340)
+      const countAxes = (orientations) => nextAxes.items
+        .filter(a => orientations.includes(a.orientation)).length
+      const leftCount = countAxes(['left'])
+      const rightCount = countAxes(['right'])
+      const topCount = countAxes(['top'])
+      const bottomCount = countAxes(['bottom'])
+      const maxLabelLen = (Array.isArray(data.curves) ? data.curves : [])
+        .filter(c => c?.label)
+        .reduce((max, c) => Math.max(max, String(c.label).length), 0)
+      const baseMargin = {
+        top: topCount > 0 ? 20 + topCount * 34 + (topCount - 1) * 26 : 20,
+        right: Math.max(
+          40,
+          maxLabelLen * 6 + 16,
+          rightCount > 0 ? 64 + (rightCount - 1) * 56 : 0,
+        ),
+        bottom: 60 + Math.max(0, bottomCount - 1) * 44,
+        left: 65 + Math.max(0, leftCount - 1) * 56,
+      }
+      const availW = Math.max(10, setupWidth - baseMargin.left - baseMargin.right)
+      const availH = Math.max(10, setupHeight - baseMargin.top - baseMargin.bottom)
+      const targetAspect = calibration && primaryXAxis && primaryYAxis
+        ? calibrationAspectRatio(calibration, primaryXAxis, primaryYAxis)
+        : null
+      let plotW = availW
+      let plotH = availH
+      if (targetAspect) {
+        if (availW / availH > targetAspect) plotW = availH * targetAspect
+        else plotH = availW / targetAspect
+      }
+      const scaleY = plotH / axisScaleSpan(primaryYAxis)
+      let scaleX = plotW / axisScaleSpan(primaryXAxis)
+      // Сохранённое соотношение масштабов X:Y важнее пропорций подложки:
+      // держим масштаб Y по высоте поля, а X считаем как Y * ratio.
+      const savedRatio = Number(data.scale_ratio)
+      if (Number.isFinite(savedRatio) && savedRatio > 0) {
+        scaleX = scaleY * savedRatio
+      }
+      if (scaleX > 0 && scaleY > 0) {
+        nextAxes = {
+          ...nextAxes,
+          items: nextAxes.items.map(axis => {
+            if (axis.id === nextAxes.primary_x) return { ...axis, px_per_unit: scaleX }
+            if (axis.id === nextAxes.primary_y) return { ...axis, px_per_unit: scaleY }
+            return axis
+          }),
+        }
       }
     }
     setAxesState(nextAxes)
@@ -608,6 +690,7 @@ export default function useFanChartData() {
   const loadChart = async (chart) => {
     setActiveCurveId(null)
     setSelectedPoint(null)
+    setPlotScale(null)
     setHistory({ past: [], future: [] })
 
     if (chart.curves !== undefined) {
@@ -1837,15 +1920,13 @@ export default function useFanChartData() {
   const scaleRatio = selectedChart?.scale_ratio ?? null
 
   const chartHeight = window.innerHeight - 340
-  // scale_ratio задаёт желаемую пропорцию, но не может раздувать SVG шире
-  // доступной области редактора (иначе подложка/оси центрируются за пределами
-  // видимой части и всё «съезжает» вправо).
-  const ratioWidth = Number.isFinite(scaleRatio) && scaleRatio > 0
-    ? Math.round(chartHeight / scaleRatio)
-    : null
-  const chartWidth = ratioWidth
-    ? Math.max(320, Math.min(chartSize.width, ratioWidth))
-    : chartSize.width
+  // Ширину поля больше не ограничиваем legacy scale_ratio: раньше он задавал
+  // «портретную» ширину SVG (height / ratio) и график оставался маленьким
+  // островком посреди пустого поля, а изменение только одной оси меняло
+  // пропорции всей картинки. Теперь доступна вся ширина области редактора,
+  // а пропорции поля (если есть калиброванная подложка) берутся из её
+  // plot_px, то есть не зависят от текущих min/max осей.
+  const chartWidth = chartSize.width
 
   return {
     productId, setProductId,
@@ -1880,6 +1961,7 @@ export default function useFanChartData() {
     xScaleFactor, yScaleFactor,
     xDomain, yDomain, scaleType, scaleRatio,
     chartWidth, chartHeight,
+    plotScale, handlePlotScaleChange,
 
     // Расширенное состояние
     axes, setAxes,

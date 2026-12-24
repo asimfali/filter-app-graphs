@@ -14,7 +14,7 @@ import {
 
 function AnnotationItem({
   annotation, curves, axes, scales, editable, locked, onUpdate, onBeforeEdit, measureText,
-  lineWidth = 0.75,
+  lineWidth = 0.75, plotWidth = null, plotHeight = null, zoomed = false,
 }) {
   const dragRef = useRef(null)
   const annotationRef = useRef(annotation)
@@ -33,6 +33,15 @@ function AnnotationItem({
   const labelSy = yScale(annotation.label?.y ?? anchorInfo.y)
   if (![anchorSx, anchorSy, labelSx, labelSy].every(Number.isFinite)) return null
 
+  // При zoom/pan точка привязки может уйти за поле графика — такая выноска
+  // (вместе со стрелкой-лидером и подписью) не должна «висеть» в полях.
+  if (
+    (plotWidth != null && (anchorSx < 0 || anchorSx > plotWidth))
+    || (plotHeight != null && (anchorSy < 0 || anchorSy > plotHeight))
+  ) {
+    return null
+  }
+
   const color = annotation.color || anchorInfo.curve?.color || '#111827'
   const fontSize = annotation.font_size || 11
   const text = annotation.text || ''
@@ -48,6 +57,20 @@ function AnnotationItem({
     measureText,
   })
   const { boxX, boxY, boxW, boxH } = geometry
+
+  // При масштабировании подпись/стрелка, выходящая за пределы поля, должна
+  // исчезать целиком, а не торчать в полях графика. В обычном масштабе
+  // подписи по-прежнему можно выносить во внешние поля.
+  if (
+    zoomed
+    && plotWidth != null && plotHeight != null
+    && (
+      boxX < 0 || boxY < 0
+      || boxX + boxW > plotWidth || boxY + boxH > plotHeight
+    )
+  ) {
+    return null
+  }
 
   const handleMouseDown = (e) => {
     if (!editable || locked) return
@@ -215,6 +238,9 @@ export default function AnnotationsLayer({
   onUpdate,
   onBeforeEdit,
   measureText = null,
+  plotWidth = null,
+  plotHeight = null,
+  zoomed = false,
 }) {
   if (!annotations?.length || !onUpdate) return null
   return (
@@ -238,6 +264,9 @@ export default function AnnotationsLayer({
             onBeforeEdit={onBeforeEdit}
             measureText={measureText}
             lineWidth={getLayerLabelLineWidth(layerType, layerSettings)}
+            plotWidth={plotWidth}
+            plotHeight={plotHeight}
+            zoomed={zoomed}
           />
         )
       })}

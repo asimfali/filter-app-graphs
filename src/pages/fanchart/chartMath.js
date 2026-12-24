@@ -31,6 +31,18 @@ export function getLayerAxes(axes, layerType) {
   return { xAxis, yAxis }
 }
 
+export function axisScaleSpan(axis) {
+  const min = Number(axis?.min)
+  const max = Number(axis?.max)
+  if (!Number.isFinite(min) || !Number.isFinite(max) || !(max > min)) return 1
+  if (axis?.scale_type === 'piecewise') return 1
+  if (axis?.scale_type === 'log' && min > 0 && max > 0) {
+    const span = Math.log10(max / min)
+    return span > 0 ? span : 1
+  }
+  return max - min
+}
+
 export function buildScale(scaleType, domain, range, { clamp = true } = {}) {
   let [a, b] = domain
   const isLog = scaleType === 'log'
@@ -585,23 +597,27 @@ function logOrLinSpan(a, b, scaleType) {
 }
 
 /**
- * Желаемое соотношение сторон поля графика, при котором подложка
- * отображается без искажения пропорций (одинаковый масштаб по X и Y).
+ * Пропорции поля графика по откалиброванной подложке. База — размеры
+ * области plot_px в пикселях изображения; они не зависят от текущих min/max
+ * осей, поэтому правка диапазона одной оси не меняет масштаб другой.
  */
 export function calibrationAspectRatio(calibration, xAxis, yAxis) {
-  if (!calibration || !xAxis || !yAxis) return null
+  if (!calibration) return null
+  // Пропорции поля привязаны к области подложки (plot_px), а не к текущим
+  // min/max осей. Иначе расширение диапазона одной оси сжимало/растягивало
+  // всё поле целиком и «масштаб» картинки зависел от правок границ.
+  const plot = calibration.plot_px
+  if (plot && plot.right > plot.left && plot.bottom > plot.top) {
+    const aspect = (plot.right - plot.left) / (plot.bottom - plot.top)
+    return Number.isFinite(aspect) && aspect > 0 ? aspect : null
+  }
+  if (!xAxis || !yAxis) return null
   const hasPiecewise = Boolean(
     xAxis.piecewise || yAxis.piecewise
     || calibration.x?.scale_type === 'piecewise'
     || calibration.y?.scale_type === 'piecewise',
   )
-  if (hasPiecewise) {
-    const plot = calibration.plot_px
-    if (plot && plot.right > plot.left && plot.bottom > plot.top) {
-      return (plot.right - plot.left) / (plot.bottom - plot.top)
-    }
-    return null
-  }
+  if (hasPiecewise) return null
   const spanX = logOrLinSpan(xAxis.min, xAxis.max, xAxis.scale_type)
   const spanY = logOrLinSpan(yAxis.min, yAxis.max, yAxis.scale_type)
   const refSpanX = logOrLinSpan(
