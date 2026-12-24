@@ -10,6 +10,7 @@ vi.mock('../../../api/selection', () => ({
         fanChartDetail: vi.fn(),
         fanChartCreate: vi.fn(),
         fanChartSave: vi.fn(),
+        fanChartDelete: vi.fn(),
         fanChartOperatingPoint: vi.fn(),
         fanChartCombined: vi.fn(),
         fanChartSelect: vi.fn(),
@@ -84,17 +85,66 @@ describe('FanChartPage — поиск и выбор графика', () => {
         expect(screen.getByText('стр. 12')).toBeInTheDocument();
     });
 
+    it('показывает rpm в карточке списка графиков, если он задан', async () => {
+        const user = userEvent.setup();
+        await search(user, [
+            { ...listItemWithCurves, rpm: 3000, d_ratio: 1.0 },
+            { ...listItemNoCurves, rpm: 1500, d_ratio: 0.9 },
+            { ...listItemNoCurves, id: 3, rpm: null, d_ratio: 0.95 },
+        ]);
+        expect(await screen.findByText('Графики (3)')).toBeInTheDocument();
+        expect(screen.getByText('n = 3000 об/мин')).toBeInTheDocument();
+        expect(screen.getByText('n = 1500 об/мин')).toBeInTheDocument();
+        expect(screen.getAllByText(/n = .*об\/мин/)).toHaveLength(2);
+    });
+
     it('выбор графика из списка (уже с curves) — пересчитывает домены по scale/display factor', async () => {
         const user = userEvent.setup();
-        const scaled = { ...listItemWithCurves, x_scale_factor: 2, display_factor_x: 1, y_scale_factor: 1, display_factor_y: 1 };
+        const scaled = { ...listItemWithCurves, x_scale_factor: 1, display_factor_x: 2, y_scale_factor: 1, display_factor_y: 1 };
         await search(user, [scaled]);
         await user.click(screen.getByText(/D = 1 D/));
 
         const stub = await screen.findByTestId('fan-chart-editor-stub');
-        // ratio.x = xSF/dFX = 2/1 = 2 → x_min*2=0.6, x_max*2=4
+        // ratio.x = dFX/xSF = 2/1 = 2 → x_min*2=0.6, x_max*2=4
         expect(stub.dataset.xdomain).toBe(JSON.stringify([0.6, 4]));
         expect(stub.dataset.ydomain).toBe(JSON.stringify([60, 1000]));
         expect(stub.dataset.curves).toBe('1');
+    });
+
+    it('удаляет график только после подтверждения и убирает его из списка', async () => {
+        const user = userEvent.setup();
+        selectionApi.fanChartDelete.mockResolvedValue(ok({ success: true }));
+        await search(user, [listItemWithCurves, listItemNoCurves]);
+        await user.click(screen.getByText(/D = 1 D/));
+        await screen.findByTestId('fan-chart-editor-stub');
+
+        await user.click(screen.getByRole('button', { name: 'Удалить' }));
+        expect(selectionApi.fanChartDelete).not.toHaveBeenCalled();
+        expect(screen.getByText(/Удалить график «ВО-3.5»/)).toBeInTheDocument();
+
+        await user.click(screen.getByText('Отмена'));
+        expect(selectionApi.fanChartDelete).not.toHaveBeenCalled();
+
+        await user.click(screen.getByRole('button', { name: 'Удалить' }));
+        await user.click(screen.getByText('Подтвердить'));
+        await waitFor(() => expect(selectionApi.fanChartDelete).toHaveBeenCalledWith(1));
+        await waitFor(() => expect(screen.queryByText(/D = 1 D/)).not.toBeInTheDocument());
+        expect(screen.getByText('Графики (1)')).toBeInTheDocument();
+    });
+
+    it('при ошибке удаления оставляет график в списке и показывает сообщение', async () => {
+        const user = userEvent.setup();
+        selectionApi.fanChartDelete.mockResolvedValue({ ok: false, data: { error: 'Нет прав на удаление' } });
+        await search(user, [listItemWithCurves]);
+        await user.click(screen.getByText(/D = 1 D/));
+        await screen.findByTestId('fan-chart-editor-stub');
+
+        await user.click(screen.getByRole('button', { name: 'Удалить' }));
+        await user.click(screen.getByText('Подтвердить'));
+
+        expect(await screen.findByText('Нет прав на удаление')).toBeInTheDocument();
+        expect(screen.getByText('Графики (1)')).toBeInTheDocument();
+        expect(screen.getByTestId('fan-chart-editor-stub')).toBeInTheDocument();
     });
 
     it('выбор графика без curves — грузит детали (fanChartDetail), пока грузится — "Найти" в состоянии загрузки', async () => {
@@ -273,7 +323,7 @@ describe('FanChartPage — настройки осей', () => {
         expect(selectionApi.fanChartSave).not.toHaveBeenCalled();
     });
 
-    it('«Применить ко всем» спрашивает подтверждение и копирует только оформление, не меняя данные графиков', async () => {
+    it('«Применить ко всем» спрашивает подтверждение, копирует оформление и масштабы, не меняя диапазоны и данные', async () => {
         const user = userEvent.setup();
         selectionApi.fanChartSave.mockResolvedValue(ok({ success: true }));
         const sourceListItem = {
@@ -367,19 +417,23 @@ describe('FanChartPage — настройки осей', () => {
         await waitFor(() => expect(selectionApi.fanChartSave).toHaveBeenCalledTimes(2));
         const savedIds = selectionApi.fanChartSave.mock.calls.map(call => call[0]).sort()
         expect(savedIds).toEqual([1, 3])
+        const sourceScaleCall = selectionApi.fanChartSave.mock.calls.find(call => call[0] === 1)
         const targetCall = selectionApi.fanChartSave.mock.calls.find(call => call[0] === 3)
+        const sourcePayload = sourceScaleCall[1]
         const targetPayload = targetCall[1]
         // Данные целевого графика не перезаписываются.
         expect(targetPayload.x_min).toBeUndefined()
-        expect(targetPayload.scale_ratio).toBeUndefined()
         expect(targetPayload.x_label).toBeUndefined()
         expect(targetPayload.curves).toBeUndefined()
         expect(targetPayload.background_calibration).toBeUndefined()
-        // Диапазоны/масштаб/подписи осей у цели свои.
+        // Масштабы скопированы с исходного графика.
+        expect(targetPayload.scale_ratio).toBeCloseTo(sourcePayload.scale_ratio, 6)
+        // Диапазоны/подписи осей у цели свои, а px_per_unit пересчитан под её диапазоны.
         const targetX = targetPayload.axes.items.find(a => a.id === 'x')
         const targetY = targetPayload.axes.items.find(a => a.id === 'y')
-        expect(targetX).toMatchObject({ min: 5, max: 25, px_per_unit: 111, label: 'Q, own' })
-        expect(targetY).toMatchObject({ min: 400, max: 5000, px_per_unit: 222, label: 'Pv, own' })
+        expect(targetX).toMatchObject({ min: 5, max: 25, label: 'Q, own' })
+        expect(targetY).toMatchObject({ min: 400, max: 5000, label: 'Pv, own' })
+        expect(targetX.px_per_unit / targetY.px_per_unit).toBeCloseTo(targetPayload.scale_ratio, 5)
         // Оформление осей скопировано.
         expect(targetPayload.axes.style).toMatchObject({
             axis_line_width: 4,

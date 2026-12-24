@@ -10,6 +10,39 @@ function TicksForAxis({ axis, scale, domain }) {
   return ticks
 }
 
+function axisMidValue(axis) {
+  const min = Number(axis?.min)
+  const max = Number(axis?.max)
+  if (!(Number.isFinite(min) && Number.isFinite(max) && min < max)) return null
+  if (axis?.scale_type === 'log' && min > 0 && max > 0) return Math.sqrt(min * max)
+  return (min + max) / 2
+}
+
+// Диапазон значений, для которых рисуются числовые подписи шкалы.
+// Если оси Y разнесены на обе стороны (left и right, как в ВПК-диаграммах),
+// подписи делятся по половинам: левые — от min до середины, правые — от
+// середины до max, чтобы шкалы не накладывались. Явные tick_label_min/max
+// из настроек оси переопределяют авто-диапазон.
+function tickLabelRange(axis, splitYSides) {
+  const min = Number(axis?.min)
+  const max = Number(axis?.max)
+  let lo = min
+  let hi = max
+  if (splitYSides && !isXAxis(axis)) {
+    const mid = axisMidValue(axis)
+    if (mid != null) {
+      if (axis.orientation === 'right') lo = Math.max(lo, mid)
+      else hi = Math.min(hi, mid)
+    }
+  }
+  const explicitMin = Number(axis?.tick_label_min)
+  const explicitMax = Number(axis?.tick_label_max)
+  if (axis?.tick_label_min != null && Number.isFinite(explicitMin)) lo = explicitMin
+  if (axis?.tick_label_max != null && Number.isFinite(explicitMax)) hi = explicitMax
+  if (lo > hi) [lo, hi] = [hi, lo]
+  return [lo, hi]
+}
+
 /**
  * Рисует произвольное число осей вокруг одного поля графика.
  * Первичные оси сохраняют привычное расположение подписей.
@@ -26,6 +59,13 @@ export default function ChartAxes({
   const axisTickFontSize = Number(style.axis_tick_font_size) || 10
   const tickTextOffsetX = Math.ceil(axisTickFontSize * 0.75)
   const tickTextOffsetY = Math.ceil(axisTickFontSize + 4)
+  const splitYSides = axes.items.some(a => a.orientation === 'left')
+    && axes.items.some(a => a.orientation === 'right')
+  const isTickLabelVisible = (t, axis) => {
+    const [lo, hi] = tickLabelRange(axis, splitYSides)
+    const tol = 1e-6 * Math.max(1, Math.abs(lo), Math.abs(hi))
+    return t >= lo - tol && t <= hi + tol
+  }
   const leftAxes = axes.items
     .filter(a => a.orientation === 'left')
     .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
@@ -53,6 +93,16 @@ export default function ChartAxes({
     const labelY = isTop
       ? yBase - tickTextOffsetY - axisLabelFontSize - 2
       : yBase + tickTextOffsetY + axisLabelFontSize + 2
+    const labelPos = axis.label_pos === 'start' || axis.label_pos === 'middle'
+      ? axis.label_pos
+      : 'end'
+    const labelOffset = Number.isFinite(Number(axis.label_offset)) ? Number(axis.label_offset) : 0
+    const labelX = labelPos === 'start'
+      ? labelOffset
+      : labelPos === 'middle'
+        ? innerW / 2 + labelOffset
+        : innerW + labelOffset
+    const labelAnchor = labelPos === 'start' ? 'start' : labelPos === 'middle' ? 'middle' : 'end'
     const stroke = axis.color || '#9ca3af'
     const tempText = axis.temperature != null && Number.isFinite(Number(axis.temperature))
       ? `t=${formatTick(Number(axis.temperature))}°C`
@@ -70,22 +120,24 @@ export default function ChartAxes({
           return (
             <g key={`xt-${axis.id}-${t}`}>
               <line x1={x} y1={yBase} x2={x} y2={yBase + 4 * dir} stroke={stroke} strokeWidth={axisWidth} />
-              <text
-                x={x} y={yBase + tickTextOffsetY * dir}
-                textAnchor="middle"
-                fontSize={axisTickFontSize}
-                fill={axis.color || '#6b7280'}
-                className="font-gost"
-              >
-                {formatTick(t)}
-              </text>
+              {isTickLabelVisible(t, axis) && (
+                <text
+                  x={x} y={yBase + tickTextOffsetY * dir}
+                  textAnchor="middle"
+                  fontSize={axisTickFontSize}
+                  fill={axis.color || '#6b7280'}
+                  className="font-gost"
+                >
+                  {formatTick(t)}
+                </text>
+              )}
             </g>
           )
         })}
         <text
-          x={innerW}
+          x={labelX}
           y={labelY}
-          textAnchor="end"
+          textAnchor={labelAnchor}
           fontSize={axisLabelFontSize}
           fill={axis.color || '#6b7280'}
           className="font-gost"
@@ -122,7 +174,24 @@ export default function ChartAxes({
     // растягивает поле из-за длинных чисел соседних осей.
     const topTick = ticks.length ? ticks[ticks.length - 1] : null
     const labelX = xBase + dir * (tickTextOffsetX + Math.ceil(axisLabelFontSize * 0.5))
-    const labelY = -arrowLen
+    const labelPos = axis.label_pos === 'start' || axis.label_pos === 'middle'
+      ? axis.label_pos
+      : 'end'
+    const labelOffset = Number.isFinite(Number(axis.label_offset)) ? Number(axis.label_offset) : 0
+    // Положительный сдвиг — в сторону возрастания значений (вверх по Y-оси).
+    const labelY = labelPos === 'start'
+      ? innerH
+      : labelPos === 'middle'
+        ? innerH / 2
+        : -arrowLen
+    const labelYShifted = labelY - labelOffset
+    // Обе вертикальные оси подписываем одинаково (чтение снизу вверх):
+    // rotate(90) для правой оси давал зеркальный/нечитаемый текст.
+    const labelAnchor = labelPos === 'middle'
+      ? 'middle'
+      : labelPos === 'start'
+        ? 'start'
+        : 'end'
     const tempText = axis.temperature != null && Number.isFinite(Number(axis.temperature))
       ? `t=${formatTick(Number(axis.temperature))}°C`
       : null
@@ -140,7 +209,7 @@ export default function ChartAxes({
           return (
             <g key={`yt-${axis.id}-${t}`}>
               <line x1={xBase} y1={y} x2={xBase + 4 * dir} y2={y} stroke={stroke} strokeWidth={axisWidth} />
-              {!isTopTick && (
+              {!isTopTick && isTickLabelVisible(t, axis) && (
                 <text
                   x={xBase + tickTextOffsetX * dir}
                   y={y}
@@ -158,11 +227,11 @@ export default function ChartAxes({
         })}
         <text
           x={labelX}
-          y={labelY}
-          textAnchor={isRight ? 'start' : 'end'}
+          y={labelYShifted}
+          textAnchor={labelAnchor}
           fontSize={axisLabelFontSize}
           fill={axis.color || '#6b7280'}
-          transform={`rotate(${isRight ? 90 : -90} ${labelX} ${labelY})`}
+          transform={`rotate(-90 ${labelX} ${labelYShifted})`}
           className="font-gost"
         >
           {axis.label}
@@ -174,7 +243,7 @@ export default function ChartAxes({
             textAnchor={isRight ? 'end' : 'start'}
             fontSize={axisTickFontSize}
             fill={axis.color || '#6b7280'}
-            transform={`rotate(${isRight ? 90 : -90} ${xBase + dir * (tickTextOffsetX + axisLabelFontSize + 8)} ${innerH - 2})`}
+            transform={`rotate(-90 ${xBase + dir * (tickTextOffsetX + axisLabelFontSize + 8)} ${innerH - 2})`}
             className="font-gost"
           >
             {tempText}

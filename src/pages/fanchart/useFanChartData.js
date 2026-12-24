@@ -48,6 +48,19 @@ function tempId(prefix = 'curve_') {
   return `${prefix}${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
 }
 
+// Коэффициент перевода сохранённых данных в отображаемые:
+// display_factor — в каких единицах показываем, x_scale_factor — в каких
+// единицах хранятся данные (см. help_text полей FanChart).
+function displayScaleRatio(displayFactor, scaleFactor) {
+  const d = Number(displayFactor)
+  const s = Number(scaleFactor)
+  return Number.isFinite(d) && d > 0 && Number.isFinite(s) && s > 0 ? d / s : 1
+}
+
+function toStoredDomain(value, displayFactor, scaleFactor) {
+  return value / displayScaleRatio(displayFactor, scaleFactor)
+}
+
 // Начальный якорь новой выноски на кривой: внутренняя точка, не конец кривой,
 // иначе якорь перекрывает точку редактирования начала/конца.
 function pickInteriorCurveAnchor(curve, axes) {
@@ -199,6 +212,8 @@ export default function useFanChartData() {
         && prev.chartKey === next.chartKey
         && Math.abs(prev.x - next.x) < 1e-9
         && Math.abs(prev.y - next.y) < 1e-9
+        && Math.abs((prev.availW ?? 0) - (next.availW ?? 0)) < 1e-9
+        && Math.abs((prev.availH ?? 0) - (next.availH ?? 0)) < 1e-9
       ) return prev
       return next
     })
@@ -329,10 +344,10 @@ export default function useFanChartData() {
     if (xAxis && yAxis) {
       setSelectedChart(prev => prev ? {
         ...prev,
-        x_min: xAxis.min,
-        x_max: xAxis.max,
-        y_min: yAxis.min,
-        y_max: yAxis.max,
+        x_min: toStoredDomain(xAxis.min, prev.display_factor_x, prev.x_scale_factor),
+        x_max: toStoredDomain(xAxis.max, prev.display_factor_x, prev.x_scale_factor),
+        y_min: toStoredDomain(yAxis.min, prev.display_factor_y, prev.y_scale_factor),
+        y_max: toStoredDomain(yAxis.max, prev.display_factor_y, prev.y_scale_factor),
         xDomain: [xAxis.min, xAxis.max],
         yDomain: [yAxis.min, yAxis.max],
         scaleType: yAxis.scale_type,
@@ -488,9 +503,17 @@ export default function useFanChartData() {
     // callback из FanChartEditor: тогда первое же «Применить» с новыми
     // границами сохранит px_per_unit и расширит поле, а не сожмёт кривые.
     const { xAxis: primaryXAxis, yAxis: primaryYAxis } = getPrimaryAxes(nextAxes)
+    const xSpan = axisScaleSpan(primaryXAxis)
+    const ySpan = axisScaleSpan(primaryYAxis)
     const hasStoredScale = Number(primaryXAxis?.px_per_unit) > 0
       && Number(primaryYAxis?.px_per_unit) > 0
-    if (!hasStoredScale) {
+    // Сохранённый масштаб мог быть записан при ручном «Применить» из
+    // дефектного стартового состояния (px_per_unit=ratio=1 у XLSX-графиков) —
+    // такое поле выродилось в полоску, поэтому пересчитываем fit.
+    const storedPlotW = hasStoredScale ? xSpan * Number(primaryXAxis.px_per_unit) : 0
+    const storedPlotH = hasStoredScale ? ySpan * Number(primaryYAxis.px_per_unit) : 0
+    const storedUnusable = hasStoredScale && (storedPlotW < 40 || storedPlotH < 40)
+    if (!hasStoredScale || storedUnusable) {
       const measuredWidth = chartBoxRef.current?.clientWidth
       const fallbackWidth = Math.max(
         320,
@@ -529,12 +552,18 @@ export default function useFanChartData() {
         else plotH = availW / targetAspect
       }
       const scaleY = plotH / axisScaleSpan(primaryYAxis)
-      let scaleX = plotW / axisScaleSpan(primaryXAxis)
-      // Сохранённое соотношение масштабов X:Y важнее пропорций подложки:
-      // держим масштаб Y по высоте поля, а X считаем как Y * ratio.
+      const fitScaleX = plotW / axisScaleSpan(primaryXAxis)
+      let scaleX = fitScaleX
+      // Сохранённое соотношение масштабов X:Y учитываем только если поле
+      // не превращается в нечитаемую узкую полоску. XLSX-импорт присылает
+      // дефолтный scale_ratio=1.0 при разных единицах осей (тыс.м³/ч vs Па)
+      // — для такого графика вписываем поле в доступную область (fit).
       const savedRatio = Number(data.scale_ratio)
       if (Number.isFinite(savedRatio) && savedRatio > 0) {
-        scaleX = scaleY * savedRatio
+        const ratioScaleX = scaleY * savedRatio
+        const ratioPlotW = axisScaleSpan(primaryXAxis) * ratioScaleX
+        const minUsableWidth = Math.min(160, availW * 0.5)
+        if (ratioPlotW >= minUsableWidth) scaleX = ratioScaleX
       }
       if (scaleX > 0 && scaleY > 0) {
         nextAxes = {
@@ -567,6 +596,30 @@ export default function useFanChartData() {
     setOperatingPoint(null)
     setPendingNetwork(null)
     setActiveLayer(prev => (typeof prev === 'string' ? prev : 'PRESSURE'))
+    // Синхронизируем выбранный график с нормализованными осями: для битых
+    // старых log-осей (min<=0) поля графика тоже получают безопасные
+    // положительные границы, а не остаются 0 до следующего сохранения.
+    const loadedPrimary = getPrimaryAxes(nextAxes)
+    if (loadedPrimary.xAxis && loadedPrimary.yAxis) {
+      const ratioX = displayScaleRatio(data.display_factor_x, data.x_scale_factor)
+      const ratioY = displayScaleRatio(data.display_factor_y, data.y_scale_factor)
+      const primaryYScale = loadedPrimary.yAxis.scale_type === 'piecewise'
+        ? (loadedPrimary.yAxis.piecewise?.high_scale_type ?? 'log')
+        : loadedPrimary.yAxis.scale_type
+      setSelectedChart(prev => prev ? {
+        ...prev,
+        x_min: loadedPrimary.xAxis.min / ratioX,
+        x_max: loadedPrimary.xAxis.max / ratioX,
+        y_min: loadedPrimary.yAxis.min / ratioY,
+        y_max: loadedPrimary.yAxis.max / ratioY,
+        xDomain: [loadedPrimary.xAxis.min, loadedPrimary.xAxis.max],
+        yDomain: [loadedPrimary.yAxis.min, loadedPrimary.yAxis.max],
+        x_label: loadedPrimary.xAxis.label,
+        y_label: loadedPrimary.yAxis.label,
+        scaleType: primaryYScale,
+        scale_type: primaryYScale,
+      } : prev)
+    }
     return { axes: nextAxes, calibration }
   }
 
@@ -698,7 +751,10 @@ export default function useFanChartData() {
       const ySF = chart.y_scale_factor ?? 1.0
       const dFX = chart.display_factor_x ?? 1.0
       const dFY = chart.display_factor_y ?? 1.0
-      const ratio = { x: xSF / dFX, y: ySF / dFY }
+      const ratio = {
+        x: displayScaleRatio(dFX, xSF),
+        y: displayScaleRatio(dFY, ySF),
+      }
       // chart может быть локальным объектом только что созданного (ещё не перезагруженного
       // с бэкенда) графика — тогда x_min/x_max/y_min/y_max отсутствуют, есть только xDomain/yDomain
       const xMin = chart.x_min ?? chart.xDomain?.[0]
@@ -735,7 +791,10 @@ export default function useFanChartData() {
       const ySF = data.y_scale_factor ?? 1.0
       const dFX = data.display_factor_x ?? 1.0
       const dFY = data.display_factor_y ?? 1.0
-      const ratio = { x: xSF / dFX, y: ySF / dFY }
+      const ratio = {
+        x: displayScaleRatio(dFX, xSF),
+        y: displayScaleRatio(dFY, ySF),
+      }
       const xDomain = [data.x_min * ratio.x, data.x_max * ratio.x]
       const yDomain = [data.y_min * ratio.y, data.y_max * ratio.y]
 
@@ -822,10 +881,10 @@ export default function useFanChartData() {
     if (xAxis && yAxis) {
       setSelectedChart(prev => prev ? {
         ...prev,
-        x_min: xAxis.min,
-        x_max: xAxis.max,
-        y_min: yAxis.min,
-        y_max: yAxis.max,
+        x_min: toStoredDomain(xAxis.min, prev.display_factor_x, prev.x_scale_factor),
+        x_max: toStoredDomain(xAxis.max, prev.display_factor_x, prev.x_scale_factor),
+        y_min: toStoredDomain(yAxis.min, prev.display_factor_y, prev.y_scale_factor),
+        y_max: toStoredDomain(yAxis.max, prev.display_factor_y, prev.y_scale_factor),
         xDomain: [xAxis.min, xAxis.max],
         yDomain: [yAxis.min, yAxis.max],
         scaleType: yAxis.scale_type,
@@ -1462,16 +1521,26 @@ export default function useFanChartData() {
         }),
       })
       setAxesState(nextAxes)
-      const metaScaleType = normalized.y.scale_type === 'piecewise'
-        ? normalized.y.high_scale_type
-        : normalized.y.scale_type
+      const nextPrimary = getPrimaryAxes(nextAxes)
+      const nextXAxis = nextPrimary.xAxis
+      const nextYAxis = nextPrimary.yAxis
+      const meshScaleType = (axis, fallback) => (
+        axis?.scale_type === 'piecewise'
+          ? (axis.piecewise?.high_scale_type ?? fallback)
+          : (axis?.scale_type ?? fallback)
+      )
+      const metaScaleType = meshScaleType(nextYAxis, normalized.y.scale_type)
       setSelectedChart(prev => prev ? {
         ...prev,
-        ...(bounds ? {
-          x_min: bounds.xMin, x_max: bounds.xMax,
-          y_min: bounds.yMin, y_max: bounds.yMax,
-          xDomain: [bounds.xMin, bounds.xMax],
-          yDomain: [bounds.yMin, bounds.yMax],
+        ...(nextXAxis && nextYAxis ? {
+          x_min: toStoredDomain(nextXAxis.min, prev.display_factor_x, prev.x_scale_factor),
+          x_max: toStoredDomain(nextXAxis.max, prev.display_factor_x, prev.x_scale_factor),
+          y_min: toStoredDomain(nextYAxis.min, prev.display_factor_y, prev.y_scale_factor),
+          y_max: toStoredDomain(nextYAxis.max, prev.display_factor_y, prev.y_scale_factor),
+          xDomain: [nextXAxis.min, nextXAxis.max],
+          yDomain: [nextYAxis.min, nextYAxis.max],
+          x_label: nextXAxis.label,
+          y_label: nextYAxis.label,
         } : {}),
         scaleType: metaScaleType,
         scale_type: metaScaleType,
@@ -1522,7 +1591,24 @@ export default function useFanChartData() {
   // remapAllCurves: в копии все кривые создаются заново (id=null + client_id),
   // а ссылки выносок/позиций меток переводятся на новые client_id.
   const buildSavePayload = (chart, { remapAllCurves = false } = {}) => {
-    const { xAxis, yAxis } = getPrimaryAxes(axes)
+    // Повторная нормализация перед сохранением: даже если в состоянии
+    // оказались битые log-оси (min/max <= 0), в payload они не попадут.
+    const safeAxes = normalizeAxes(axes, {
+      xDomain: [chart.x_min ?? chart.xDomain?.[0] ?? 0.3, chart.x_max ?? chart.xDomain?.[1] ?? 2],
+      yDomain: [chart.y_min ?? chart.yDomain?.[0] ?? 60, chart.y_max ?? chart.yDomain?.[1] ?? 1000],
+      scaleType: chart.scaleType ?? chart.scale_type ?? 'log',
+      xLabel: chart.x_label,
+      yLabel: chart.y_label,
+    })
+    const { xAxis, yAxis } = getPrimaryAxes(safeAxes)
+    const safeBound = (axis, value, fallback, edge) => {
+      const raw = value ?? fallback
+      if (axis?.scale_type === 'log' && !(Number(raw) > 0)) {
+        const axisValue = edge === 'max' ? axis.max : axis.min
+        return Number(axisValue) > 0 ? axisValue : fallback
+      }
+      return raw
+    }
     const curves = chartData || []
     let curveIdMap = null
     if (remapAllCurves) {
@@ -1571,10 +1657,10 @@ export default function useFanChartData() {
       // chart.x_min и т.п. отсутствуют сразу после создания нового графика (там только
       // xDomain/yDomain из CreateChartModal) — падать в них, а не в дефолты, иначе только
       // что сохранённые границы графика молча перезатираются обратно на 0.3/2/60/1000
-      x_min: chart.x_min ?? xAxis?.min ?? chart.xDomain?.[0] ?? 0.3,
-      x_max: chart.x_max ?? xAxis?.max ?? chart.xDomain?.[1] ?? 2.0,
-      y_min: chart.y_min ?? yAxis?.min ?? chart.yDomain?.[0] ?? 60,
-      y_max: chart.y_max ?? yAxis?.max ?? chart.yDomain?.[1] ?? 1000,
+      x_min: safeBound(xAxis, chart.x_min ?? xAxis?.min ?? chart.xDomain?.[0], 0.3, 'min'),
+      x_max: safeBound(xAxis, chart.x_max ?? xAxis?.max ?? chart.xDomain?.[1], 2.0, 'max'),
+      y_min: safeBound(yAxis, chart.y_min ?? yAxis?.min ?? chart.yDomain?.[0], 60, 'min'),
+      y_max: safeBound(yAxis, chart.y_max ?? yAxis?.max ?? chart.yDomain?.[1], 1000, 'max'),
       scale_type: chart.scaleType ?? chart.scale_type ?? yAxis?.scale_type ?? 'log',
       x_label: chart.x_label ?? xAxis?.label ?? 'Q, тыс.м³/ч',
       y_label: chart.y_label ?? yAxis?.label ?? 'Pv, Па',
@@ -1582,7 +1668,7 @@ export default function useFanChartData() {
       y_scale_factor: chart.y_scale_factor ?? 1.0,
       display_factor_x: chart.display_factor_x ?? 1.0,
       display_factor_y: chart.display_factor_y ?? 1.0,
-      axes,
+      axes: safeAxes,
       layer_settings: layerSettings,
       background_calibration: backgroundCalibration ?? {},
       annotations: payloadAnnotations,
@@ -1792,6 +1878,31 @@ export default function useFanChartData() {
     return { ok: true, data: payload }
   }
 
+  const handleDeleteChart = async () => {
+    const chart = selectedChart
+    if (!chart?.id) return { ok: false, error: 'График не выбран' }
+    const idStr = String(chart.id)
+    const isTemp = idStr.startsWith('new_')
+    if (!isTemp) {
+      const res = await selectionApi.fanChartDelete(chart.id)
+      if (!res?.ok || res.data?.success === false) {
+        return { ok: false, error: filterErrorText(res, 'Не удалось удалить график') }
+      }
+    }
+    if (backgroundImage?.startsWith('blob:')) URL.revokeObjectURL(backgroundImage)
+    setCharts(prev => prev.filter(c => String(c.id) !== idStr))
+    setSelectedChart(null)
+    setChartData(null)
+    setActiveCurveId(null)
+    setMode('view')
+    setPendingDirtyAction(null)
+    resetChartExtras()
+    setHistory({ past: [], future: [] })
+    setSaveStatus(null)
+    setIsDirty(false)
+    return { ok: true }
+  }
+
   const handleChartCreated = (chart) => {
     const withFilters = { ...chart, filters: normalizeChartFilters(chart.filters) }
     setCharts(prev => [...prev, withFilters])
@@ -1906,15 +2017,17 @@ export default function useFanChartData() {
 
   const xScaleFactor = selectedChart?.x_scale_factor ?? 1.0
   const yScaleFactor = selectedChart?.y_scale_factor ?? 1.0
+  const xDisplayRatio = displayScaleRatio(selectedChart?.display_factor_x, xScaleFactor)
+  const yDisplayRatio = displayScaleRatio(selectedChart?.display_factor_y, yScaleFactor)
 
   // Домены из выбранного графика или дефолт
   const xDomain = selectedChart?.xDomain ?? [
-    (selectedChart?.x_min ?? 0.3) * xScaleFactor,
-    (selectedChart?.x_max ?? 2) * xScaleFactor,
+    (selectedChart?.x_min ?? 0.3) * xDisplayRatio,
+    (selectedChart?.x_max ?? 2) * xDisplayRatio,
   ]
   const yDomain = selectedChart?.yDomain ?? [
-    (selectedChart?.y_min ?? 60) * yScaleFactor,
-    (selectedChart?.y_max ?? 1000) * yScaleFactor,
+    (selectedChart?.y_min ?? 60) * yDisplayRatio,
+    (selectedChart?.y_max ?? 1000) * yDisplayRatio,
   ]
   const scaleType = selectedChart?.scaleType ?? selectedChart?.scale_type ?? 'log'
   const scaleRatio = selectedChart?.scale_ratio ?? null
@@ -1953,6 +2066,7 @@ export default function useFanChartData() {
     handleSelectChart,
     handleSave,
     handleChartCreated,
+    handleDeleteChart,
     handleAttachFilter, handleRemoveFilter,
     handleAutoBindFilters, handleAutoBindAllFilters,
     handleCurvesChange,

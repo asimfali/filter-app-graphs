@@ -6,7 +6,7 @@ import {
   LAYER_LABELS,
   normalizeAxes,
 } from '../../pages/fanchart/chartConfig'
-import { getPrimaryAxes, isXAxis, isYAxis, formatTick } from '../../pages/fanchart/chartMath'
+import { axisScaleSpan, getPrimaryAxes, isXAxis, isYAxis, formatTick } from '../../pages/fanchart/chartMath'
 import { createDerivedTransform } from '../../pages/fanchart/axisTransform'
 import Field from './Field'
 import ExactNumberInput from '../common/ExactNumberInput'
@@ -16,6 +16,53 @@ import { parseLocaleNumber } from '../../utils/localeNumber'
 function axisLabel(axis) {
   if (!axis) return ''
   return axis.label || axis.id
+}
+
+// Отображаемое значение = сохранённое * display_factor / x_scale_factor
+// (см. help_text полей FanChart: display — в каких единицах показывать,
+// x_scale_factor — в каких единицах хранятся данные).
+function displayScaleRatio(displayFactor, scaleFactor) {
+  const d = Number(displayFactor)
+  const s = Number(scaleFactor)
+  return Number.isFinite(d) && d > 0 && Number.isFinite(s) && s > 0 ? d / s : 1
+}
+
+function chartDisplayDomains(chart) {
+  const xRatio = displayScaleRatio(chart?.display_factor_x, chart?.x_scale_factor)
+  const yRatio = displayScaleRatio(chart?.display_factor_y, chart?.y_scale_factor)
+  return {
+    xRatio,
+    yRatio,
+    xDomain: Array.isArray(chart?.xDomain)
+      ? chart.xDomain
+      : [(chart?.x_min ?? 0.3) * xRatio, (chart?.x_max ?? 2) * xRatio],
+    yDomain: Array.isArray(chart?.yDomain)
+      ? chart.yDomain
+      : [(chart?.y_min ?? 60) * yRatio, (chart?.y_max ?? 1000) * yRatio],
+  }
+}
+
+function formatOverallPercent(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n <= 0) return '100'
+  return String(Number(n.toFixed(2)))
+}
+
+// Текущий общий масштаб в процентах от «вписать в экран» при текущем
+// соотношении pxX/pxY. 100% — график целиком помещается в доступной области.
+function overallPercentFromPlot(primary, plotScale) {
+  const pxX = Number(plotScale?.x)
+  const pxY = Number(plotScale?.y)
+  const availW = Number(plotScale?.availW)
+  const availH = Number(plotScale?.availH)
+  if (!(pxX > 0 && pxY > 0 && availW > 0 && availH > 0)) return 100
+  const spanX = axisScaleSpan(primary?.xAxis)
+  const spanY = axisScaleSpan(primary?.yAxis)
+  if (!(spanX > 0 && spanY > 0)) return 100
+  const ratio = pxX / pxY
+  const fitY = Math.min(availW / (spanX * ratio), availH / spanY)
+  if (!(fitY > 0)) return 100
+  return (pxY / fitY) * 100
 }
 
 function formatScaleRatio(value) {
@@ -34,30 +81,35 @@ function effectiveScaleRatio(primaryAxes, chart) {
 export default function AxisSettingsPanel({
   chart, axes, layerSettings, onApply, onApplyAll, applyAllCount = null, plotScale = null,
 }) {
+  const displayDomains = useMemo(() => chartDisplayDomains(chart), [chart])
   const resolvedAxesProp = useMemo(() => normalizeAxes(
     axes?.items?.length ? axes : chart?.axes,
     {
-      xDomain: [chart?.x_min ?? chart?.xDomain?.[0] ?? 0.3, chart?.x_max ?? chart?.xDomain?.[1] ?? 2],
-      yDomain: [chart?.y_min ?? chart?.yDomain?.[0] ?? 60, chart?.y_max ?? chart?.yDomain?.[1] ?? 1000],
+      xDomain: displayDomains.xDomain,
+      yDomain: displayDomains.yDomain,
       scaleType: chart?.scale_type ?? chart?.scaleType ?? 'log',
       xLabel: chart?.x_label,
       yLabel: chart?.y_label,
     },
-  ), [axes, chart])
+  ), [axes, chart, displayDomains])
 
   const primary = useMemo(() => getPrimaryAxes(resolvedAxesProp), [resolvedAxesProp])
+  const boundsFromPrimary = (prim = primary, domains = displayDomains) => ({
+    xMin: String(prim.xAxis?.min ?? domains.xDomain[0] ?? 0.3),
+    xMax: String(prim.xAxis?.max ?? domains.xDomain[1] ?? 2),
+    yMin: String(prim.yAxis?.min ?? domains.yDomain[0] ?? 60),
+    yMax: String(prim.yAxis?.max ?? domains.yDomain[1] ?? 1000),
+  })
   const [axesConfig, setAxesConfig] = useState(resolvedAxesProp)
   const [axesError, setAxesError] = useState(null)
   const [pendingApplyAll, setPendingApplyAll] = useState(null)
 
-  const [form, setForm] = useState({
-    xMin: String(chart.x_min ?? chart.xDomain?.[0] ?? 0.3),
-    xMax: String(chart.x_max ?? chart.xDomain?.[1] ?? 2),
-    yMin: String(chart.y_min ?? chart.yDomain?.[0] ?? 60),
-    yMax: String(chart.y_max ?? chart.yDomain?.[1] ?? 1000),
+  const [form, setForm] = useState(() => ({
+    ...boundsFromPrimary(),
     xScaleType: primary.xAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
     yScaleType: primary.yAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
     scaleRatio: effectiveScaleRatio(primary, chart),
+    overallScale: formatOverallPercent(overallPercentFromPlot(primary, plotScale)),
     xLabel: chart.x_label ?? primary.xAxis?.label ?? 'Q, тыс.м³/ч',
     yLabel: chart.y_label ?? primary.yAxis?.label ?? 'Pv, Па',
     xScaleFactor: chart.x_scale_factor ?? 1.0,
@@ -71,18 +123,16 @@ export default function AxisSettingsPanel({
     arrowWidth: String(resolvedAxesProp.style?.axis_arrow_width ?? 7),
     axisLabelFont: String(resolvedAxesProp.style?.axis_label_font_size ?? 12),
     axisTickFont: String(resolvedAxesProp.style?.axis_tick_font_size ?? 10),
-  })
+  }))
 
   // Синхронизируем если снаружи поменяли chart
   useEffect(() => {
     setForm({
-      xMin: String(chart.x_min ?? chart.xDomain?.[0] ?? 0.3),
-      xMax: String(chart.x_max ?? chart.xDomain?.[1] ?? 2),
-      yMin: String(chart.y_min ?? chart.yDomain?.[0] ?? 60),
-      yMax: String(chart.y_max ?? chart.yDomain?.[1] ?? 1000),
+      ...boundsFromPrimary(),
       xScaleType: primary.xAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
       yScaleType: primary.yAxis?.scale_type ?? chart.scale_type ?? chart.scaleType ?? 'log',
       scaleRatio: effectiveScaleRatio(primary, chart),
+      overallScale: formatOverallPercent(overallPercentFromPlot(primary, plotScale)),
       xLabel: chart.x_label ?? primary.xAxis?.label ?? 'Q, тыс.м³/ч',
       yLabel: chart.y_label ?? primary.yAxis?.label ?? 'Pv, Па',
       xScaleFactor: chart.x_scale_factor ?? 1.0,
@@ -103,7 +153,8 @@ export default function AxisSettingsPanel({
     chart.x_label, chart.y_label,
     chart.display_factor_x, chart.display_factor_y,
     chart.scale_type, chart.x_min, chart.x_max, chart.y_min, chart.y_max,
-    axes?.items?.length, resolvedAxesProp])
+    axes?.items?.length, resolvedAxesProp,
+    plotScale?.x, plotScale?.y, plotScale?.availW, plotScale?.availH])
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
 
@@ -221,7 +272,11 @@ export default function AxisSettingsPanel({
     for (const axis of nextAxes.items) {
       if (!axis.derived) continue
       const baseAxis = nextAxes.items.find(a => a.id === axis.derived.base_axis)
-      const transform = createDerivedTransform(axis, baseAxis)
+      if (!baseAxis) return `Ось «${axis.label || axis.id}»: не найдена основная ось`
+      const derivedScaleType = baseAxis.scale_type === 'piecewise'
+        ? (baseAxis.piecewise?.high_scale_type ?? 'log')
+        : baseAxis.scale_type
+      const transform = createDerivedTransform({ ...axis, scale_type: derivedScaleType }, baseAxis)
       if (!transform || transform.error) {
         return transform?.error || `Ошибка пересчёта оси «${axis.label || axis.id}»`
       }
@@ -288,6 +343,7 @@ export default function AxisSettingsPanel({
 
   const buildNextAxes = ({
     xMin, xMax, yMin, yMax, xScaleType, yScaleType, scaleRatio,
+    overallScale, forceFit = false,
     axisWidth, gridMajorWidth, gridMinorWidth,
     arrowLength, arrowWidth, axisLabelFont, axisTickFont,
   }) => {
@@ -305,6 +361,23 @@ export default function AxisSettingsPanel({
     }
     let nextScaleX = lockScale(currentPrimaryX, plotScale?.x)
     let nextScaleY = lockScale(currentPrimaryY, plotScale?.y)
+    // Общий масштаб: если пользователь изменил поле «Общий масштаб, %»,
+    // масштабируем обе оси одинаково (соотношение X:Y не меняется).
+    if (!forceFit) {
+      const currentPct = overallPercentFromPlot(
+        { xAxis: currentPrimaryX, yAxis: currentPrimaryY },
+        plotScale,
+      )
+      const targetPct = Number(overallScale)
+      if (Number.isFinite(targetPct) && targetPct > 0 && Number.isFinite(currentPct) && currentPct > 0) {
+        const changed = Math.abs(targetPct - currentPct) > 1e-3 * Math.max(1, currentPct)
+        if (changed) {
+          const factor = targetPct / currentPct
+          if (nextScaleX > 0) nextScaleX *= factor
+          if (nextScaleY > 0) nextScaleY *= factor
+        }
+      }
+    }
     const ratio = Number(scaleRatio)
     if (Number.isFinite(ratio) && ratio > 0) {
       const currentRatio = nextScaleX > 0 && nextScaleY > 0 ? nextScaleX / nextScaleY : null
@@ -355,10 +428,36 @@ export default function AxisSettingsPanel({
         return axis
       }),
     }
-    return normalizeAxes(next, {
+    let normalized = normalizeAxes(next, {
       xDomain: [xMin, xMax], yDomain: [yMin, yMax], scaleType: yScaleType,
       xLabel: form.xLabel, yLabel: form.yLabel,
     })
+    if (forceFit) {
+      const availW = Number(plotScale?.availW)
+      const availH = Number(plotScale?.availH)
+      if (availW > 0 && availH > 0) {
+        const normPrimary = getPrimaryAxes(normalized)
+        const spanX = axisScaleSpan(normPrimary.xAxis)
+        const spanY = axisScaleSpan(normPrimary.yAxis)
+        const wantedRatio = Number(scaleRatio)
+        const currentRatio = nextScaleX > 0 && nextScaleY > 0 ? nextScaleX / nextScaleY : null
+        const R = Number.isFinite(wantedRatio) && wantedRatio > 0
+          ? wantedRatio
+          : (currentRatio > 0 ? currentRatio : (availW / spanX) / (availH / spanY))
+        const fitY = Math.min(availW / (spanX * R), availH / spanY)
+        if (fitY > 0 && Number.isFinite(fitY)) {
+          normalized = {
+            ...normalized,
+            items: normalized.items.map(axis => {
+              if (axis.id === normalized.primary_x) return { ...axis, px_per_unit: fitY * R }
+              if (axis.id === normalized.primary_y) return { ...axis, px_per_unit: fitY }
+              return axis
+            }),
+          }
+        }
+      }
+    }
+    return { rawAxes: next, nextAxes: normalized }
   }
 
   const validateAxes = (nextAxes) => nextAxes.items.every(a => {
@@ -394,34 +493,135 @@ export default function AxisSettingsPanel({
     const arrowWidth = parseLocaleNumber(form.arrowWidth)
     const axisLabelFont = parseLocaleNumber(form.axisLabelFont)
     const axisTickFont = parseLocaleNumber(form.axisTickFont)
-    if ([xMin, xMax, yMin, yMax].some(v => !Number.isFinite(v)) || xMin >= xMax || yMin >= yMax) return null
+    if ([xMin, xMax, yMin, yMax].some(v => !Number.isFinite(v))) {
+      return { error: 'Введите числовые границы осей (Q min/max, Pv min/max)' }
+    }
+    if (xMin >= xMax) return { error: 'Q min должен быть меньше Q max' }
+    if (yMin >= yMax) return { error: 'Pv min должен быть меньше Pv max' }
     if ([axisWidth, gridMajorWidth, gridMinorWidth, arrowLength, arrowWidth, axisLabelFont, axisTickFont]
-      .some(v => !Number.isFinite(v) || v <= 0)) return null
-    if (form.xScaleType === 'log' && (xMin <= 0 || xMax <= 0)) return null
-    if (form.yScaleType === 'log' && (yMin <= 0 || yMax <= 0)) return null
+      .some(v => !Number.isFinite(v) || v <= 0)) {
+      return { error: 'Толщины линий и шрифты должны быть положительными числами' }
+    }
+    if (form.xScaleType === 'log' && (xMin <= 0 || xMax <= 0)) {
+      return {
+        error: xMin <= 0 && xMax <= 0
+          ? 'Для логарифмической шкалы Q min и Q max должны быть больше 0'
+          : xMin <= 0
+            ? 'Для логарифмической шкалы Q min должно быть больше 0'
+            : 'Для логарифмической шкалы Q max должно быть больше 0',
+      }
+    }
+    if (form.yScaleType === 'log' && (yMin <= 0 || yMax <= 0)) {
+      return {
+        error: yMin <= 0 && yMax <= 0
+          ? 'Для логарифмической шкалы Pv min и Pv max должны быть больше 0'
+          : yMin <= 0
+            ? 'Для логарифмической шкалы Pv min должно быть больше 0'
+            : 'Для логарифмической шкалы Pv max должно быть больше 0',
+      }
+    }
     const scaleRatio = String(form.scaleRatio ?? '').trim() !== ''
       ? parseLocaleNumber(form.scaleRatio)
       : null
-    if (scaleRatio != null && !(Number.isFinite(scaleRatio) && scaleRatio > 0)) return null
+    if (scaleRatio != null && !(Number.isFinite(scaleRatio) && scaleRatio > 0)) {
+      return { error: 'Соотношение масштабов X : Y должно быть положительным числом' }
+    }
+    const xSF = parseLocaleNumber(form.xScaleFactor)
+    const ySF = parseLocaleNumber(form.yScaleFactor)
+    const dFX = parseLocaleNumber(form.displayFactorX)
+    const dFY = parseLocaleNumber(form.displayFactorY)
+    if ([xSF, ySF, dFX, dFY].some(v => !(Number.isFinite(v) && v > 0))) {
+      return { error: 'Коэффициенты единиц X/Y должны быть положительными числами' }
+    }
+    const overallScale = parseLocaleNumber(form.overallScale)
+    if (!(Number.isFinite(overallScale) && overallScale > 0)) {
+      return { error: 'Общий масштаб должен быть положительным числом' }
+    }
     return {
-      xMin, xMax, yMin, yMax,
-      axisWidth, gridMajorWidth, gridMinorWidth,
-      arrowLength, arrowWidth, axisLabelFont, axisTickFont,
-      xScaleType: form.xScaleType,
-      yScaleType: form.yScaleType,
-      scaleRatio,
-      xSF: parseLocaleNumber(form.xScaleFactor),
-      ySF: parseLocaleNumber(form.yScaleFactor),
-      dFX: parseLocaleNumber(form.displayFactorX),
-      dFY: parseLocaleNumber(form.displayFactorY),
+      values: {
+        xMin, xMax, yMin, yMax,
+        axisWidth, gridMajorWidth, gridMinorWidth,
+        arrowLength, arrowWidth, axisLabelFont, axisTickFont,
+        xScaleType: form.xScaleType,
+        yScaleType: form.yScaleType,
+        scaleRatio,
+        overallScale,
+        xSF,
+        ySF,
+        dFX,
+        dFY,
+      },
     }
   }
 
-  const handleApply = () => {
+  const validateRawAxes = (rawAxes) => {
+    for (const axis of rawAxes.items || []) {
+      if (!axis || typeof axis !== 'object' || axis.derived) continue
+      const name = axis.label || axis.id || 'ось'
+      const min = Number(axis.min)
+      const max = Number(axis.max)
+      if (!Number.isFinite(min) || !Number.isFinite(max)) {
+        return `Ось «${name}»: укажите числовые min и max`
+      }
+      if (!(min < max)) return `Ось «${name}»: min должен быть меньше max`
+      if (axis.scale_type === 'log' && !(min > 0 && max > 0)) {
+        return `Ось «${name}»: для логарифмической шкалы min и max должны быть больше 0`
+      }
+      if (axis.scale_type === 'piecewise') {
+        const p = axis.piecewise
+        if (!p) return `Ось «${name}»: не заданы параметры кусочной шкалы`
+        const br = Number(p.break_value)
+        const f = Number(p.break_fraction)
+        if (!Number.isFinite(br) || !(br > min && br < max)) {
+          return `Ось «${name}»: излом должен быть между min и max`
+        }
+        if (!Number.isFinite(f) || !(f > 0 && f < 1)) {
+          return `Ось «${name}»: доля нижнего участка должна быть от 0 до 1`
+        }
+        if (p.low_scale_type === 'log' && !(min > 0 && br > 0)) {
+          return `Ось «${name}»: для логарифмического нижнего участка значения должны быть больше 0`
+        }
+        if (p.high_scale_type === 'log' && !(br > 0 && max > 0)) {
+          return `Ось «${name}»: для логарифмического верхнего участка значения должны быть больше 0`
+        }
+      }
+      if (axis.step_value != null) {
+        const step = Number(axis.step_value)
+        if (!(step > 0)) return `Ось «${name}»: шаг делений должен быть больше 0`
+        if (axis.scale_type === 'log' && step <= 1) {
+          return `Ось «${name}»: для логарифмической шкалы шаг должен быть больше 1`
+        }
+      }
+      const labelMin = axis.tick_label_min
+      const labelMax = axis.tick_label_max
+      if (labelMin != null && !Number.isFinite(Number(labelMin))) {
+        return `Ось «${name}»: начало шкалы подписей должно быть числом`
+      }
+      if (labelMax != null && !Number.isFinite(Number(labelMax))) {
+        return `Ось «${name}»: конец шкалы подписей должен быть числом`
+      }
+      if (labelMin != null && labelMax != null && Number(labelMin) >= Number(labelMax)) {
+        return `Ось «${name}»: начало шкалы подписей должно быть меньше конца`
+      }
+    }
+    return null
+  }
+
+  const handleApply = (options = {}) => {
+    const forceFit = Boolean(options?.forceFit)
     const parsed = parseForm()
-    if (!parsed) return
-    const nextAxes = buildNextAxes(parsed)
-    const derivedError = validateDerivedAxes(nextAxes)
+    if (parsed.error) {
+      setAxesError(parsed.error)
+      return
+    }
+    const values = parsed.values
+    const { rawAxes, nextAxes } = buildNextAxes({ ...values, forceFit })
+    const rawError = validateRawAxes(rawAxes)
+    if (rawError) {
+      setAxesError(rawError)
+      return
+    }
+    const derivedError = validateDerivedAxes(rawAxes)
     if (derivedError) {
       setAxesError(derivedError)
       return
@@ -431,24 +631,25 @@ export default function AxisSettingsPanel({
       return
     }
     setAxesError(null)
+    if (forceFit) setForm(prev => ({ ...prev, overallScale: '100' }))
 
     onApply({
-      x_min: parsed.xMin,
-      x_max: parsed.xMax,
-      y_min: parsed.yMin,
-      y_max: parsed.yMax,
-      scale_type: parsed.yScaleType,
-      scale_ratio: parsed.scaleRatio,
+      x_min: values.xMin,
+      x_max: values.xMax,
+      y_min: values.yMin,
+      y_max: values.yMax,
+      scale_type: values.yScaleType,
+      scale_ratio: values.scaleRatio,
       x_label: form.xLabel,
       y_label: form.yLabel,
-      x_scale_factor: parsed.xSF,
-      y_scale_factor: parsed.ySF,
-      display_factor_x: parsed.dFX,
-      display_factor_y: parsed.dFY,
+      x_scale_factor: values.xSF,
+      y_scale_factor: values.ySF,
+      display_factor_x: values.dFX,
+      display_factor_y: values.dFY,
       axes: nextAxes,
       xDomain: [nextAxes.items.find(a => a.id === nextAxes.primary_x).min, nextAxes.items.find(a => a.id === nextAxes.primary_x).max],
       yDomain: [nextAxes.items.find(a => a.id === nextAxes.primary_y).min, nextAxes.items.find(a => a.id === nextAxes.primary_y).max],
-      scaleType: parsed.yScaleType,
+      scaleType: values.yScaleType,
     })
   }
 
@@ -470,14 +671,39 @@ export default function AxisSettingsPanel({
     }
   }
 
+  const parseScaleFields = () => {
+    const ratioRaw = String(form.scaleRatio ?? '').trim()
+    const scaleRatio = ratioRaw !== '' ? parseLocaleNumber(ratioRaw) : null
+    if (scaleRatio != null && !(Number.isFinite(scaleRatio) && scaleRatio > 0)) {
+      return { error: 'Соотношение масштабов X : Y должно быть положительным числом' }
+    }
+    const overallScalePercent = parseLocaleNumber(form.overallScale)
+    if (!(Number.isFinite(overallScalePercent) && overallScalePercent > 0)) {
+      return { error: 'Общий масштаб должен быть положительным числом' }
+    }
+    return { scaleRatio, overallScalePercent }
+  }
+
   const handleApplyAll = () => {
-    // Массово копируем только оформление (цвета, шрифты, толщины линий).
-    // Диапазоны, масштабы, подложка, калибровка и метаданные каждого графика
-    // остаются нетронутыми.
+    // Массово копируем оформление (цвета, шрифты, толщины линий) и масштабы
+    // (соотношение X:Y и общий масштаб). Диапазоны, подписи, шаг/границы шкал,
+    // подложка, калибровка и метаданные каждого графика остаются своими.
     setAxesError(null)
+    const parsedScale = parseScaleFields()
+    if (parsedScale.error) {
+      setAxesError(parsedScale.error)
+      return
+    }
+    const availW = Number(plotScale?.availW)
+    const availH = Number(plotScale?.availH)
     setPendingApplyAll({
       axesStyle: buildAxisStyle(),
       layerSettings,
+      scaleSettings: {
+        ratio: parsedScale.scaleRatio,
+        overallPercent: parsedScale.overallScalePercent,
+        viewport: availW > 0 && availH > 0 ? { availW, availH } : null,
+      },
     })
   }
 
@@ -491,6 +717,7 @@ export default function AxisSettingsPanel({
   const yAxes = axesConfig.items.filter(isYAxis)
   const layerXAxes = xAxes.filter(a => !a.derived)
   const layerYAxes = yAxes.filter(a => !a.derived)
+  const canFit = Number(plotScale?.availW) > 0 && Number(plotScale?.availH) > 0
 
   return (
     <div className="p-3 rounded-xl border border-gray-200 dark:border-gray-700
@@ -501,11 +728,12 @@ export default function AxisSettingsPanel({
 
       {/* Строка 1: границы */}
       <div className="flex flex-wrap items-end gap-3">
-        <Field label={`Q min, ${X_UNITS.find(u => u.factor === form.xScaleFactor)?.label ?? 'тыс.м³/ч'}`} value={form.xMin} onChange={v => set('xMin', v)} />
-        <Field label={`Q max, ${X_UNITS.find(u => u.factor === form.xScaleFactor)?.label ?? 'тыс.м³/ч'}`} value={form.xMax} onChange={v => set('xMax', v)} />
-        <Field label={`Pv min, ${Y_UNITS.find(u => u.factor === form.yScaleFactor)?.label ?? 'Па'}`} value={form.yMin} onChange={v => set('yMin', v)} />
-        <Field label={`Pv max, ${Y_UNITS.find(u => u.factor === form.yScaleFactor)?.label ?? 'Па'}`} value={form.yMax} onChange={v => set('yMax', v)} />
+        <Field label={`Q min, ${X_UNITS.find(u => u.factor === form.displayFactorX)?.label ?? 'тыс.м³/ч'}`} value={form.xMin} onChange={v => set('xMin', v)} />
+        <Field label={`Q max, ${X_UNITS.find(u => u.factor === form.displayFactorX)?.label ?? 'тыс.м³/ч'}`} value={form.xMax} onChange={v => set('xMax', v)} />
+        <Field label={`Pv min, ${Y_UNITS.find(u => u.factor === form.displayFactorY)?.label ?? 'Па'}`} value={form.yMin} onChange={v => set('yMin', v)} />
+        <Field label={`Pv max, ${Y_UNITS.find(u => u.factor === form.displayFactorY)?.label ?? 'Па'}`} value={form.yMax} onChange={v => set('yMax', v)} />
         <Field label="Соотношение масштабов X : Y" value={form.scaleRatio} onChange={v => set('scaleRatio', v)} placeholder="напр. 1.5" />
+        <Field label="Общий масштаб, %" value={form.overallScale} onChange={v => set('overallScale', v)} placeholder="100" />
       </div>
 
       {/* Строка 2: единицы данных */}
@@ -551,7 +779,21 @@ export default function AxisSettingsPanel({
           <div className="flex gap-1">
             {X_UNITS.map(u => (
               <button key={u.label}
-                onClick={() => { set('displayFactorX', u.factor); set('xLabel', `Q, ${u.label}`) }}
+                onClick={() => setForm(f => {
+                  const prevFactor = Number(f.displayFactorX) || 1
+                  const k = u.factor / prevFactor
+                  const scaleBound = (raw) => {
+                    const n = parseLocaleNumber(raw)
+                    return Number.isFinite(n) ? String(Number((n * k).toFixed(8))) : raw
+                  }
+                  return {
+                    ...f,
+                    displayFactorX: u.factor,
+                    xLabel: `Q, ${u.label}`,
+                    xMin: scaleBound(f.xMin),
+                    xMax: scaleBound(f.xMax),
+                  }
+                })}
                 className={`text-xs px-3 py-2 rounded-lg border transition-colors
                                 ${form.displayFactorX === u.factor
                     ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300'
@@ -567,7 +809,21 @@ export default function AxisSettingsPanel({
           <div className="flex gap-1">
             {Y_UNITS.map(u => (
               <button key={u.label}
-                onClick={() => { set('displayFactorY', u.factor); set('yLabel', `Pv, ${u.label}`) }}
+                onClick={() => setForm(f => {
+                  const prevFactor = Number(f.displayFactorY) || 1
+                  const k = u.factor / prevFactor
+                  const scaleBound = (raw) => {
+                    const n = parseLocaleNumber(raw)
+                    return Number.isFinite(n) ? String(Number((n * k).toFixed(8))) : raw
+                  }
+                  return {
+                    ...f,
+                    displayFactorY: u.factor,
+                    yLabel: `Pv, ${u.label}`,
+                    yMin: scaleBound(f.yMin),
+                    yMax: scaleBound(f.yMax),
+                  }
+                })}
                 className={`text-xs px-3 py-2 rounded-lg border transition-colors
                                 ${form.displayFactorY === u.factor
                     ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300'
@@ -628,6 +884,15 @@ export default function AxisSettingsPanel({
           className="text-xs bg-blue-600 hover:bg-blue-700 text-white
                            px-4 py-2 rounded-lg transition-colors self-end">
           Применить
+        </button>
+        <button type="button"
+          onClick={() => handleApply({ forceFit: true })}
+          disabled={!canFit}
+          title="Вписать график в доступную область экрана, сохранив соотношение X:Y"
+          className="text-xs bg-white dark:bg-neutral-900 border border-blue-300 dark:border-blue-700
+                     text-blue-700 dark:text-blue-300 px-4 py-2 rounded-lg transition-colors
+                     hover:bg-blue-50 dark:hover:bg-blue-950/30 disabled:opacity-40 self-end">
+          Вписать в экран
         </button>
         {onApplyAll && (
           <button onClick={handleApplyAll}
@@ -768,6 +1033,30 @@ export default function AxisSettingsPanel({
                   />
                 </div>
                 <div className="space-y-1">
+                  <label className="text-[10px] text-gray-400">Положение подписи</label>
+                  <select
+                    value={axis.label_pos ?? 'end'}
+                    data-axis-label-pos={axis.id}
+                    title="Где вдоль оси стоит подпись оси"
+                    onChange={e => updateAxis(axis.id, { label_pos: e.target.value })}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5"
+                  >
+                    <option value="start">Начало</option>
+                    <option value="middle">Середина</option>
+                    <option value="end">Конец</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] text-gray-400">Сдвиг подписи, px</label>
+                  <ExactNumberInput
+                    value={Number.isFinite(Number(axis.label_offset)) ? Number(axis.label_offset) : 0}
+                    step="any"
+                    data-axis-label-offset={axis.id}
+                    onCommit={v => updateAxis(axis.id, { label_offset: v })}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-16"
+                  />
+                </div>
+                <div className="space-y-1">
                   <label className="text-[10px] text-gray-400">t, °C</label>
                   <ExactNumberInput
                     value={axis.temperature != null && Number.isFinite(Number(axis.temperature))
@@ -804,6 +1093,7 @@ export default function AxisSettingsPanel({
                     <ExactNumberInput
                       value={Number.isFinite(axis.min) ? axis.min : ''}
                       step="any"
+                      data-axis-min={axis.id}
                       onCommit={v => updateAxis(axis.id, { min: v })}
                       className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
                     />
@@ -819,10 +1109,41 @@ export default function AxisSettingsPanel({
                     <ExactNumberInput
                       value={Number.isFinite(axis.max) ? axis.max : ''}
                       step="any"
+                      data-axis-max={axis.id}
                       onCommit={v => updateAxis(axis.id, { max: v })}
                       className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
                     />
                   )}
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] text-gray-400">Шкала от</label>
+                  <ExactNumberInput
+                    value={axis.tick_label_min != null && Number.isFinite(Number(axis.tick_label_min))
+                      ? Number(axis.tick_label_min)
+                      : ''}
+                    allowEmpty
+                    step="any"
+                    placeholder="авто"
+                    data-axis-tick-label-min={axis.id}
+                    title="С какого значения показывать числовые подписи шкалы (пусто — авто)"
+                    onCommit={v => updateAxis(axis.id, { tick_label_min: v })}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] text-gray-400">Шкала до</label>
+                  <ExactNumberInput
+                    value={axis.tick_label_max != null && Number.isFinite(Number(axis.tick_label_max))
+                      ? Number(axis.tick_label_max)
+                      : ''}
+                    allowEmpty
+                    step="any"
+                    placeholder="авто"
+                    data-axis-tick-label-max={axis.id}
+                    title="До какого значения показывать числовые подписи шкалы (пусто — авто)"
+                    onCommit={v => updateAxis(axis.id, { tick_label_max: v })}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1.5 w-20"
+                  />
                 </div>
                 {!axis.derived && Number.isFinite(Number(axis.step_value)) && (
                   <div className="space-y-1">
@@ -983,7 +1304,7 @@ export default function AxisSettingsPanel({
       </div>
       {pendingApplyAll && (
         <ConfirmModal
-          message={`Применить только оформление (цвета, шрифты, толщины линий) ко всем графикам списка${applyAllCount != null ? ` (${applyAllCount} шт.)` : ''}? Диапазоны осей, масштабы, подложка, калибровка и метаданные не изменятся. Изменения сразу сохранятся и затронут работу других пользователей.`}
+          message={`Применить оформление (цвета, шрифты, толщины линий) и масштабы (соотношение X:Y и общий масштаб) ко всем графикам списка${applyAllCount != null ? ` (${applyAllCount} шт.)` : ''}? Диапазоны осей, подписи, подложка, калибровка и метаданные не изменятся. Изменения сразу сохранятся и затронут работу других пользователей.`}
           danger
           onConfirm={confirmApplyAll}
           onCancel={() => setPendingApplyAll(null)}

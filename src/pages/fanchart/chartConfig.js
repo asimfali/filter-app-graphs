@@ -177,6 +177,7 @@ export function ensureCurveLabel(label, curveType, layerSettings = null) {
 const VALID_SCALES = ['log', 'linear']
 const X_ORIENTATIONS = ['bottom', 'top']
 const Y_ORIENTATIONS = ['left', 'right']
+const LABEL_POSITIONS = ['start', 'middle', 'end']
 
 function numOr(value, fallback) {
   const n = typeof value === 'string' ? parseFloat(value.replace(',', '.')) : Number(value)
@@ -186,13 +187,23 @@ function numOr(value, fallback) {
 function normalizeDomain(min, max, scaleType, fallbackMin, fallbackMax) {
   let a = numOr(min, fallbackMin)
   let b = numOr(max, fallbackMax)
-  if (scaleType === 'log') {
-    if (a <= 0) a = fallbackMin > 0 ? fallbackMin : 0.01
-    if (b <= 0) b = fallbackMax > 0 ? fallbackMax : a * 10
+  const isLog = scaleType === 'log'
+  if (isLog) {
+    // Логарифмическая шкала определена только на положительных значениях:
+    // битые старые данные (min/max <= 0) подменяем безопасным положительным
+    // диапазоном, чтобы график не схлопывался в вертикальную линию/NaN.
+    if (!(Number.isFinite(a) && a > 0)) {
+      a = Number.isFinite(fallbackMin) && fallbackMin > 0 ? fallbackMin : 0.01
+    }
+    if (!(Number.isFinite(b) && b > 0)) {
+      b = Number.isFinite(fallbackMax) && fallbackMax > 0 ? fallbackMax : a * 10
+    }
+    if (!(a < b)) b = a * 10
+    return [a, b]
   }
-  if (!(a < b)) {
-    a = fallbackMin
-    b = fallbackMax > fallbackMin ? fallbackMax : fallbackMin * 10
+  if (!(Number.isFinite(a) && Number.isFinite(b) && a < b)) {
+    a = Number.isFinite(fallbackMin) ? fallbackMin : 0
+    b = Number.isFinite(fallbackMax) && fallbackMax > a ? fallbackMax : a + 1
   }
   return [a, b]
 }
@@ -309,23 +320,42 @@ export function normalizeAxes(raw, fallback = {}) {
     const fallbackAxis = isX ? base.items[0] : base.items[1]
     const piecewiseRaw = item.piecewise && typeof item.piecewise === 'object' ? item.piecewise : null
     const wantsPiecewise = item.scale_type === 'piecewise' || Boolean(piecewiseRaw)
-    const rawScaleType = wantsPiecewise
-      ? normalizeScaleType(piecewiseRaw?.high_scale_type, fallbackAxis.scale_type)
-      : normalizeScaleType(item.scale_type, fallbackAxis.scale_type)
-    const [min, max] = normalizeDomain(item.min, item.max, rawScaleType, fallbackAxis.min, fallbackAxis.max)
+    let rawScaleType = normalizeScaleType(item.scale_type, fallbackAxis.scale_type)
+    let min
+    let max
     let piecewise = null
     if (wantsPiecewise && piecewiseRaw) {
+      const lowScaleType = normalizeScaleType(piecewiseRaw.low_scale_type, 'linear')
+      const highScaleType = normalizeScaleType(piecewiseRaw.high_scale_type, fallbackAxis.scale_type)
       const breakValue = Number(piecewiseRaw.break_value)
       const breakFraction = Number(piecewiseRaw.break_fraction)
-      if (Number.isFinite(breakValue) && Number.isFinite(breakFraction)
-        && breakFraction > 0 && breakFraction < 1) {
+      // Границы кусочной шкалы могут начинаться с 0 (нижний участок linear),
+      // поэтому сначала нормализуем как linear, затем проверяем лог-участки.
+      ;[min, max] = normalizeDomain(item.min, item.max, 'linear', fallbackAxis.min, fallbackAxis.max)
+      const validLower = lowScaleType !== 'log' || (min > 0 && breakValue > 0)
+      const validUpper = highScaleType !== 'log' || (breakValue > 0 && max > 0)
+      if (
+        Number.isFinite(breakValue) && Number.isFinite(breakFraction)
+        && breakFraction > 0 && breakFraction < 1
+        && breakValue > min && breakValue < max
+        && validLower && validUpper
+      ) {
         piecewise = {
           break_value: breakValue,
           break_fraction: breakFraction,
-          low_scale_type: normalizeScaleType(piecewiseRaw.low_scale_type, 'linear'),
-          high_scale_type: normalizeScaleType(piecewiseRaw.high_scale_type, fallbackAxis.scale_type),
+          low_scale_type: lowScaleType,
+          high_scale_type: highScaleType,
         }
+        rawScaleType = highScaleType
+      } else {
+        rawScaleType = highScaleType
+        ;[min, max] = normalizeDomain(item.min, item.max, rawScaleType, fallbackAxis.min, fallbackAxis.max)
       }
+    } else if (wantsPiecewise) {
+      rawScaleType = normalizeScaleType(item.scale_type, fallbackAxis.scale_type)
+      ;[min, max] = normalizeDomain(item.min, item.max, rawScaleType, fallbackAxis.min, fallbackAxis.max)
+    } else {
+      ;[min, max] = normalizeDomain(item.min, item.max, rawScaleType, fallbackAxis.min, fallbackAxis.max)
     }
     const scaleType = piecewise ? 'piecewise' : rawScaleType
     const derivedRaw = item.derived && typeof item.derived === 'object' ? item.derived : null
@@ -344,6 +374,9 @@ export function normalizeAxes(raw, fallback = {}) {
     const temperature = toNumberOrNull(item.temperature)
       ?? toNumberOrNull(derivedRaw?.params?.t)
     const stepValueRaw = toNumberOrNull(item.step_value)
+    const labelOffsetRaw = toNumberOrNull(item.label_offset)
+    const tickLabelMinRaw = toNumberOrNull(item.tick_label_min)
+    const tickLabelMaxRaw = toNumberOrNull(item.tick_label_max)
     const normalizedItem = {
       id,
       orientation,
@@ -354,6 +387,15 @@ export function normalizeAxes(raw, fallback = {}) {
       min,
       max,
       show_ticks: item.show_ticks !== false,
+      // Положение подписи оси вдоль оси: начало / середина / конец (по умолчанию
+      // как раньше — у конца/стрелки) + настраиваемый сдвиг в px.
+      label_pos: LABEL_POSITIONS.includes(item.label_pos) ? item.label_pos : 'end',
+      label_offset: labelOffsetRaw != null && Number.isFinite(labelOffsetRaw) ? labelOffsetRaw : 0,
+      // Настраиваемый диапазон значений, для которых показываются числовые
+      // подписи шкалы (null/undefined — авто: для двух разнесённых Y-осей
+      // левая подписывает нижнюю половину, правая — верхнюю).
+      tick_label_min: tickLabelMinRaw != null && Number.isFinite(tickLabelMinRaw) ? tickLabelMinRaw : null,
+      tick_label_max: tickLabelMaxRaw != null && Number.isFinite(tickLabelMaxRaw) ? tickLabelMaxRaw : null,
       temperature,
       color: typeof item.color === 'string' ? item.color : undefined,
     }
@@ -400,13 +442,18 @@ export function normalizeAxes(raw, fallback = {}) {
       continue
     }
     axis.derived.base_axis = baseId
-    axis.scale_type = baseAxis.scale_type === 'piecewise'
+    const derivedScaleType = baseAxis.scale_type === 'piecewise'
       ? (baseAxis.piecewise?.high_scale_type ?? 'log')
       : baseAxis.scale_type
-    const transform = createDerivedTransform(axis, baseAxis)
+    // Проверяем пересчёт до подмены типа шкалы: при ошибке (в т.ч. min<=0
+    // у лог-оси) отбрасываем derived и оставляем собственную безопасную шкалу.
+    const transform = createDerivedTransform({ ...axis, scale_type: derivedScaleType }, baseAxis)
     if (transform && !transform.error) {
+      axis.scale_type = derivedScaleType
       axis.min = transform.min
       axis.max = transform.max
+    } else {
+      delete axis.derived
     }
   }
 

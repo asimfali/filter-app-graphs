@@ -87,4 +87,13 @@ describe('axisTransform — формулы пересчёта осей', () => {
       { scale_type: 'log', temperature: 40, derived: { formula: '' } }, base,
     ).error).toBeTruthy()
   })
+
+  it('отклоняет пересчёт от log-оси с min<=0', () => {
+    const brokenBase = { id: 'y', scale_type: 'log', min: 0, max: 5000, temperature: 20 }
+    const derived = {
+      scale_type: 'log', temperature: 40, derived: { formula: 'x * 2' },
+    }
+    const tr = createDerivedTransform(derived, brokenBase)
+    expect(tr.error).toMatch(/больше 0|положительн/)
+  })
 })

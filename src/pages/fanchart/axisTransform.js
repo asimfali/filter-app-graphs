@@ -229,6 +229,9 @@ export function createDerivedTransform(axis, baseAxis) {
   if (!Number.isFinite(baseMin) || !Number.isFinite(baseMax) || !(baseMin < baseMax)) {
     return { error: 'Некорректные границы основной оси' }
   }
+  if (baseAxis.scale_type === 'log' && !(baseMin > 0 && baseMax > 0)) {
+    return { error: 'Для логарифмической шкалы основной оси значения должны быть положительными' }
+  }
 
   const samples = 64
   let prev = evaluate(baseMin)

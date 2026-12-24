@@ -81,6 +81,61 @@ describe('FanChartPage — фиксация масштаба при измене
     await waitFor(() => expect(plotWidth()).toBeCloseTo(oldWidth * (Math.log10(5 / 0.1) / Math.log10(5 / 0.3)), 3))
   })
 
+  it('XLSX-график: панель осей в м³/ч сохраняет канонические тыс.м³/ч и отдельную ось мощности y2', async () => {
+    const user = userEvent.setup()
+    const imported = {
+      ...chart,
+      id: 20,
+      product_external_id: 'ВПК-2,5',
+      rpm: 3000,
+      scale_ratio: null,
+      x_min: 0, x_max: 2.5, y_min: 0, y_max: 2000,
+      scale_type: 'linear',
+      x_scale_factor: 1, display_factor_x: 1000,
+      y_scale_factor: 1, display_factor_y: 1,
+      x_label: 'Q, м³/ч', y_label: 'Pst, Па',
+      axes: {
+        primary_x: 'x', primary_y: 'y',
+        items: [
+          { id: 'x', orientation: 'bottom', label: 'Q, м³/ч', unit: 'м³/ч', scale_type: 'linear', min: 0, max: 2500 },
+          { id: 'y', orientation: 'left', label: 'Pst, Па', unit: 'Па', scale_type: 'linear', min: 0, max: 2000 },
+          { id: 'y2', orientation: 'right', label: 'N, кВт', unit: 'кВт', scale_type: 'linear', min: 0.22, max: 0.42 },
+        ],
+        layer_axes: {
+          PRESSURE: { x_axis: 'x', y_axis: 'y' },
+          POWER: { x_axis: 'x', y_axis: 'y2' },
+        },
+      },
+      curves: [
+        { id: 11, curve_type: 'PRESSURE', label: 'n=3000 об/мин', points: [{ x: 0.75, y: 736 }, { x: 2.2, y: 296 }] },
+        { id: 12, curve_type: 'POWER', label: 'Nвал, кВт', points: [{ x: 0.75, y: 0.34 }, { x: 2.2, y: 0.35 }] },
+      ],
+    }
+    selectionApi.fanCharts.mockResolvedValue(ok({ success: true, results: [imported] }))
+    selectionApi.fanChartSave.mockResolvedValue(ok({ success: true }))
+    render(<FanChartPage />)
+    await user.type(screen.getByPlaceholderText(/Название изделия/), 'ВПК')
+    await user.click(screen.getByRole('button', { name: 'Найти' }))
+    await user.click(await screen.findByText(/D = 1 D/))
+    await waitFor(() => expect(screen.getByText('⚙ Оси')).toBeTruthy())
+    await user.click(screen.getByText('⚙ Оси'))
+    const aside = document.querySelector('aside')
+    const qMax = Array.from(aside.querySelectorAll('input')).find(i => i.value === '2500')
+    expect(qMax).toBeTruthy()
+    fireEvent.change(qMax, { target: { value: '3000' } })
+    await user.click(screen.getByText('Применить'))
+
+    await waitFor(() => expect(selectionApi.fanChartSave).toHaveBeenCalled())
+    const payload = selectionApi.fanChartSave.mock.calls[0][1]
+    expect(payload.x_min).toBe(0)
+    expect(payload.x_max).toBeCloseTo(3, 6)
+    const xAxis = payload.axes.items.find(a => a.id === 'x')
+    const y2 = payload.axes.items.find(a => a.id === 'y2')
+    expect(xAxis).toMatchObject({ min: 0, max: 3000 })
+    expect(y2).toMatchObject({ min: 0.22, max: 0.42 })
+    expect(payload.axes.layer_axes.POWER.y_axis).toBe('y2')
+  })
+
   it('при переключении графиков сохраняет собственное соотношение X:Y каждого', async () => {
     const user = userEvent.setup()
     const second = {

@@ -360,6 +360,70 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(container.textContent).toContain('t=400°C')
   })
 
+  it('делит числовые подписи левой и правой осей по половинам и даёт задать диапазон', () => {
+    const makeAxes = (extra = {}) => normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', label: 'Q', scale_type: 'linear', min: 0, max: 10, step_value: 1 },
+        { id: 'y', orientation: 'left', label: 'Pst', unit: 'Па', scale_type: 'linear', min: 0, max: 2000, step_value: 200, ...extra.y },
+        { id: 'y2', orientation: 'right', label: 'N', unit: 'кВт', scale_type: 'linear', min: 0.22, max: 0.42, step_value: 0.02, ...extra.y2 },
+      ],
+    })
+    const labelsOf = (container) => [...container.querySelectorAll('.fan-chart-axes text')]
+      .map(el => el.textContent)
+    const { container } = setup({ axes: makeAxes(), curves: [] })
+    let labels = labelsOf(container)
+    // Левая ось 0..2000 — подписи только в нижней половине 0..1000.
+    expect(labels).toContain('0')
+    expect(labels).toContain('1000')
+    expect(labels).not.toContain('1200')
+    expect(labels).not.toContain('2000')
+    // Правая ось 0.22..0.42 — подписи только в верхней половине 0.32..0.42.
+    expect(labels).toContain('0.32')
+    expect(labels).toContain('0.4')
+    expect(labels).not.toContain('0.24')
+    expect(labels).not.toContain('0.3')
+
+    const explicit = setup({
+      axes: makeAxes({
+        y: { tick_label_min: 400, tick_label_max: 600 },
+        y2: { tick_label_min: 0.3, tick_label_max: 0.36 },
+      }),
+      curves: [],
+    })
+    labels = labelsOf(explicit.container)
+    expect(labels).toContain('400')
+    expect(labels).toContain('600')
+    expect(labels).not.toContain('200')
+    expect(labels).not.toContain('800')
+    expect(labels).toContain('0.3')
+    expect(labels).toContain('0.36')
+    expect(labels).not.toContain('0.28')
+    expect(labels).not.toContain('0.4')
+  })
+
+  it('рисует подпись оси в начале/середине/конце и учитывает сдвиг в px', () => {
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', label: 'Q', scale_type: 'linear', min: 0, max: 10, label_pos: 'start', label_offset: 5 },
+        { id: 'y', orientation: 'left', label: 'Pv', scale_type: 'linear', min: 0, max: 10, label_pos: 'middle', label_offset: 10 },
+        { id: 'y2', orientation: 'right', label: 'N', scale_type: 'linear', min: 0, max: 10, label_pos: 'start', label_offset: 0 },
+      ],
+    })
+    const { getByText } = setup({ axes, curves: [] })
+    const q = getByText('Q')
+    expect(q.getAttribute('text-anchor')).toBe('start')
+    expect(Number(q.getAttribute('x'))).toBeCloseTo(5, 5)
+    const pv = getByText('Pv')
+    expect(pv.getAttribute('text-anchor')).toBe('middle')
+    expect(Number(pv.getAttribute('transform').match(/rotate\(-90 [^ ]+ ([^)]+)\)/)[1])).toBeLessThan(700)
+    expect(pv.getAttribute('transform')).toContain('rotate(-90')
+    const n = getByText('N')
+    expect(n.getAttribute('text-anchor')).toBe('start')
+    expect(n.getAttribute('transform')).toContain('rotate(-90')
+  })
+
   it('рисует подложку с кусочной шкалой двумя фрагментами', () => {
     const cal = normalizeCalibration({
       version: 2,

@@ -54,6 +54,21 @@ describe('FanChartEditor — рендер', () => {
         expect(path.getAttribute('d')).not.toMatch(/NaN/);
     });
 
+    it('битые log-оси min<=0 и смешанные оси рендерятся без NaN и падения', () => {
+        const { container } = setup({
+            axes: {
+                primary_x: 'x', primary_y: 'y',
+                items: [
+                    { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 2 },
+                    { id: 'y', orientation: 'left', scale_type: 'log', min: 0, max: 1000 },
+                ],
+            },
+        });
+        const path = container.querySelector('path.visx-linepath');
+        expect(path.getAttribute('d')).not.toMatch(/NaN/);
+        expect(path.getAttribute('d')).not.toMatch(/Infinity/);
+    });
+
     it('рендерит рабочие точки (operatingPoint) отдельными circle с большим радиусом', () => {
         const { container } = setup({
             operatingPoint: [
