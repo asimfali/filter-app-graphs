@@ -19,7 +19,7 @@ import ChartFiltersPanel from '../../components/fanchart/ChartFiltersPanel'
 import TagFilterPanel from '../../components/fanchart/TagFilterPanel'
 import CurveNameModal from '../../components/fanchart/CurveNameModal'
 import { selectionApi } from '../../api/selection'
-import { getPrimaryAxes } from './chartMath'
+import { axisScaleSpan, getPrimaryAxes } from './chartMath'
 import { normalizeAxes, normalizeLayerSettings, ensureCurveLabel, getCurveLabelPlaceholder, isCurveLabelPlacement } from './chartConfig'
 import { filterChipLabel, normalizeChartFilters } from './filterTags'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
@@ -35,6 +35,13 @@ import {
 } from './exportChart'
 
 const LAYER_STYLE_FIELDS = ['color', 'opacity', 'line_width', 'label_font_size', 'label_line_width']
+
+function toStoredDomain(value, displayFactor, scaleFactor) {
+  const d = Number(displayFactor)
+  const s = Number(scaleFactor)
+  const ratio = Number.isFinite(d) && d > 0 && Number.isFinite(s) && s > 0 ? d / s : 1
+  return Number(value) / ratio
+}
 
 function withAxisStyle(axes, style) {
   if (!style || typeof style !== 'object') return axes
@@ -130,6 +137,9 @@ export default function FanChartEditorPanel({
   reloadFilterOptions = null,
 }) {
   const [showDuplicate, setShowDuplicate] = useState(false)
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const [deletingChart, setDeletingChart] = useState(false)
+  const [deleteError, setDeleteError] = useState(null)
   const [showChartInfo, setShowChartInfo] = useState(false)
   const [autoBindAllRunning, setAutoBindAllRunning] = useState(false)
   const [autoBindAllSummary, setAutoBindAllSummary] = useState(null)
@@ -159,6 +169,14 @@ export default function FanChartEditorPanel({
   const exportBaseName = () => safeExportFileName(
     editor.selectedChart?.product_external_id || 'graph',
   )
+  const handleConfirmDeleteChart = async () => {
+    setShowDeleteConfirm(false)
+    setDeleteError(null)
+    setDeletingChart(true)
+    const res = await editor.handleDeleteChart()
+    setDeletingChart(false)
+    if (!res?.ok) setDeleteError(res?.error || 'Не удалось удалить график')
+  }
   const handleExportSvg = async () => {
     setExportError(null)
     const svg = getChartSvg()
@@ -372,14 +390,28 @@ export default function FanChartEditorPanel({
   }
 
   const handleAxisApply = (updates) => {
+    const chart = editor.selectedChart
+    // Панель осей работает в отображаемых единицах (axes.items, xDomain);
+    // канонические x_min/x_max/y_min/y_max переводим обратно в единицы хранения.
+    const nextDisplayFactorX = updates.display_factor_x ?? chart?.display_factor_x
+    const nextScaleFactorX = updates.x_scale_factor ?? chart?.x_scale_factor
+    const nextDisplayFactorY = updates.display_factor_y ?? chart?.display_factor_y
+    const nextScaleFactorY = updates.y_scale_factor ?? chart?.y_scale_factor
+    const stored = {
+      ...updates,
+      x_min: toStoredDomain(updates.x_min, nextDisplayFactorX, nextScaleFactorX),
+      x_max: toStoredDomain(updates.x_max, nextDisplayFactorX, nextScaleFactorX),
+      y_min: toStoredDomain(updates.y_min, nextDisplayFactorY, nextScaleFactorY),
+      y_max: toStoredDomain(updates.y_max, nextDisplayFactorY, nextScaleFactorY),
+    }
     if (updates.axes) editor.setAxes(updates.axes)
-    editor.setSelectedChart(prev => ({ ...prev, ...updates }))
+    editor.setSelectedChart(prev => (prev ? { ...prev, ...stored } : prev))
     if (!String(editor.selectedChart.id).startsWith('new_')) {
       const payload = {
-        x_min: updates.x_min,
-        x_max: updates.x_max,
-        y_min: updates.y_min,
-        y_max: updates.y_max,
+        x_min: stored.x_min,
+        x_max: stored.x_max,
+        y_min: stored.y_min,
+        y_max: stored.y_max,
         scale_type: updates.scale_type,
         scale_ratio: updates.scale_ratio ?? null,
         x_label: updates.x_label,
@@ -396,10 +428,10 @@ export default function FanChartEditorPanel({
   }
 
   const handleAxisApplyAll = async (updates) => {
-    // Массово копируем ТОЛЬКО оформление: стиль осей/сетки, цвета, толщины
-    // и шрифты слоёв/меток, цвета и шрифты выносок. Диапазоны, масштабы,
-    // подложка, калибровка, метаданные и данные кривых каждого графика
-    // остаются его собственными.
+    // Массово копируем оформление (стиль осей/сетки, цвета, толщины и шрифты
+    // слоёв/выносок) и масштабы (соотношение X:Y и общий масштаб). Диапазоны,
+    // подписи, шаг/границы шкал, подложка, калибровка, метаданные и кривые
+    // каждого графика остаются его собственными.
     const targetCharts = editor.charts.filter(chart => !String(chart.id).startsWith('new_'))
     const selectedId = editor.selectedChart?.id
     const isSameChart = (chart) => selectedId != null && String(chart.id) === String(selectedId)
@@ -407,6 +439,70 @@ export default function FanChartEditorPanel({
     const sourceLayerSettings = updates.layerSettings ?? editor.layerSettings ?? null
     const sourceLayers = sourceLayerSettings?.layers ?? {}
     const annotationStyles = collectAnnotationStyleByLayer(editor.annotations, editor.chartData)
+    const desiredRatioRaw = Number(updates.scaleSettings?.ratio)
+    const desiredRatio = Number.isFinite(desiredRatioRaw) && desiredRatioRaw > 0 ? desiredRatioRaw : null
+    const overallPercentRaw = Number(updates.scaleSettings?.overallPercent)
+    const overallPercent = Number.isFinite(overallPercentRaw) && overallPercentRaw > 0
+      ? overallPercentRaw
+      : null
+    const viewportW = Number(updates.scaleSettings?.viewport?.availW)
+    const viewportH = Number(updates.scaleSettings?.viewport?.availH)
+
+    // Применяем масштабы к осям конкретного графика: его диапазоны/подписи
+    // сохраняются, меняются только px_per_unit первичных X/Y и scale_ratio.
+    const applyScaleToAxes = (baseAxes, fallbackScaleRatio = null) => {
+      if (overallPercent == null) {
+        return { axes: baseAxes, scaleRatio: fallbackScaleRatio, applied: false }
+      }
+      const primary = getPrimaryAxes(baseAxes)
+      const spanX = axisScaleSpan(primary.xAxis)
+      const spanY = axisScaleSpan(primary.yAxis)
+      if (!(spanX > 0 && spanY > 0)) {
+        return { axes: baseAxes, scaleRatio: fallbackScaleRatio, applied: false }
+      }
+      const existingX = Number(primary.xAxis?.px_per_unit)
+      const existingY = Number(primary.yAxis?.px_per_unit)
+      const existingRatio = existingX > 0 && existingY > 0 ? existingX / existingY : null
+      const ratio = desiredRatio
+        ?? (existingRatio > 0 ? existingRatio : null)
+        ?? (viewportW > 0 && viewportH > 0
+          ? (viewportW / spanX) / (viewportH / spanY)
+          : null)
+      if (!(ratio > 0)) {
+        return { axes: baseAxes, scaleRatio: fallbackScaleRatio, applied: false }
+      }
+      let fitY
+      if (viewportW > 0 && viewportH > 0) {
+        fitY = Math.min(viewportW / (spanX * ratio), viewportH / spanY)
+      } else if (existingY > 0) {
+        fitY = existingY
+      } else if (existingX > 0) {
+        fitY = existingX / ratio
+      } else {
+        return { axes: baseAxes, scaleRatio: fallbackScaleRatio, applied: false }
+      }
+      if (!(fitY > 0 && Number.isFinite(fitY))) {
+        return { axes: baseAxes, scaleRatio: fallbackScaleRatio, applied: false }
+      }
+      const scaleY = fitY * (overallPercent / 100)
+      const scaleX = scaleY * ratio
+      if (!(scaleX > 0 && scaleY > 0)) {
+        return { axes: baseAxes, scaleRatio: fallbackScaleRatio, applied: false }
+      }
+      const nextAxes = {
+        ...baseAxes,
+        items: baseAxes.items.map(axis => {
+          if (axis.id === baseAxes.primary_x) return { ...axis, px_per_unit: scaleX }
+          if (axis.id === baseAxes.primary_y) return { ...axis, px_per_unit: scaleY }
+          return axis
+        }),
+      }
+      return {
+        axes: nextAxes,
+        scaleRatio: desiredRatio ?? fallbackScaleRatio,
+        applied: true,
+      }
+    }
 
     const saveStyleForChart = async (chart) => {
       try {
@@ -418,20 +514,27 @@ export default function FanChartEditorPanel({
             xLabel: editor.selectedChart?.x_label,
             yLabel: editor.selectedChart?.y_label,
           })
-          const nextAxes = withAxisStyle(currentAxes, axesStyle)
+          const styledAxes = withAxisStyle(currentAxes, axesStyle)
+          const scaled = applyScaleToAxes(styledAxes, editor.selectedChart?.scale_ratio ?? null)
+          const nextAxes = scaled.axes
           const nextLayers = mergeLayerAppearance(editor.layerSettings, sourceLayers)
           editor.setAxes(nextAxes)
-          await selectionApi.fanChartSave(chart.id, {
+          const payload = {
             axes: nextAxes,
             layer_settings: nextLayers,
-          })
+          }
+          if (scaled.applied) payload.scale_ratio = scaled.scaleRatio
+          await selectionApi.fanChartSave(chart.id, payload)
+          if (scaled.applied && scaled.scaleRatio != null) {
+            editor.setSelectedChart(prev => (prev ? { ...prev, scale_ratio: scaled.scaleRatio } : prev))
+          }
           return
         }
         const detailRes = await selectionApi.fanChartDetail(chart.id)
         if (!detailRes?.ok || !detailRes.data) return
         const detail = detailRes.data
-        const xRatio = (detail.x_scale_factor ?? 1.0) / (detail.display_factor_x ?? 1.0)
-        const yRatio = (detail.y_scale_factor ?? 1.0) / (detail.display_factor_y ?? 1.0)
+        const xRatio = (detail.display_factor_x ?? 1.0) / (detail.x_scale_factor ?? 1.0)
+        const yRatio = (detail.display_factor_y ?? 1.0) / (detail.y_scale_factor ?? 1.0)
         const baseAxes = normalizeAxes(detail.axes, {
           xDomain: detail.xDomain ?? [
             (detail.x_min ?? 0.3) * xRatio,
@@ -445,7 +548,9 @@ export default function FanChartEditorPanel({
           xLabel: detail.x_label,
           yLabel: detail.y_label,
         })
-        const nextAxes = withAxisStyle(baseAxes, axesStyle)
+        const styledAxes = withAxisStyle(baseAxes, axesStyle)
+        const scaled = applyScaleToAxes(styledAxes, detail.scale_ratio ?? null)
+        const nextAxes = scaled.axes
         const nextLayers = mergeLayerAppearance(detail.layer_settings, sourceLayers)
         const annotationResult = applyAnnotationAppearance(
           detail.annotations,
@@ -456,6 +561,7 @@ export default function FanChartEditorPanel({
           axes: nextAxes,
           layer_settings: nextLayers,
         }
+        if (scaled.applied) payload.scale_ratio = scaled.scaleRatio
         if (annotationResult.changed) payload.annotations = annotationResult.annotations
         await selectionApi.fanChartSave(chart.id, payload)
       } catch {
@@ -475,7 +581,9 @@ export default function FanChartEditorPanel({
         xLabel: editor.selectedChart?.x_label,
         yLabel: editor.selectedChart?.y_label,
       })
-      editor.setAxes(withAxisStyle(currentAxes, axesStyle))
+      const styledAxes = withAxisStyle(currentAxes, axesStyle)
+      const scaled = applyScaleToAxes(styledAxes, editor.selectedChart?.scale_ratio ?? null)
+      editor.setAxes(scaled.axes)
     }
   }
 
@@ -576,6 +684,9 @@ export default function FanChartEditorPanel({
                     D = {chart.d_ratio} D<sub>ном</sub>
                   </div>
                   <div className="text-xs text-gray-400 mt-0.5">t = {chart.temperature}°C</div>
+                  {chart.rpm != null && (
+                    <div className="text-xs text-gray-400">n = {chart.rpm} об/мин</div>
+                  )}
                   {chart.source_page && (
                     <div className="text-xs text-gray-400">стр. {chart.source_page}</div>
                   )}
@@ -848,6 +959,19 @@ export default function FanChartEditorPanel({
                     <>
                       <button
                         type="button"
+                        onClick={() => {
+                          setDeleteError(null)
+                          setShowDeleteConfirm(true)
+                        }}
+                        disabled={deletingChart}
+                        className="text-xs px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900
+                        text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50"
+                        title="Удалить график без возможности восстановления"
+                      >
+                        {deletingChart ? 'Удаление…' : 'Удалить'}
+                      </button>
+                      <button
+                        type="button"
                         onClick={handleExportSvg}
                         disabled={exporting !== null}
                         className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
@@ -871,6 +995,11 @@ export default function FanChartEditorPanel({
                   {exportError && (
                     <span className="text-[11px] text-red-600" title={exportError}>
                       {exportError}
+                    </span>
+                  )}
+                  {deleteError && (
+                    <span className="text-[11px] text-red-600" title={deleteError}>
+                      {deleteError}
                     </span>
                   )}
                   {editor.mode === 'edit' && editor.activeCurveId && (
@@ -1098,6 +1227,15 @@ export default function FanChartEditorPanel({
             )))
           }}
           onClose={() => setShowChartInfo(false)}
+        />
+      )}
+      {showDeleteConfirm && editor.selectedChart && (
+        <ConfirmModal
+          message={String(editor.selectedChart.id).startsWith('new_')
+            ? 'Удалить несохранённый график? Все введённые кривые и настройки будут потеряны.'
+            : `Удалить график «${editor.selectedChart.product_external_id || 'без названия'}»? Кривые, точки, подложка, выноски и привязанные фильтры будут удалены без возможности восстановления.`}
+          onConfirm={handleConfirmDeleteChart}
+          onCancel={() => setShowDeleteConfirm(false)}
         />
       )}
       {showDuplicate && editor.selectedChart && (

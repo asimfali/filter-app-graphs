@@ -34,30 +34,37 @@ export function getLayerAxes(axes, layerType) {
 export function axisScaleSpan(axis) {
   const min = Number(axis?.min)
   const max = Number(axis?.max)
-  if (!Number.isFinite(min) || !Number.isFinite(max) || !(max > min)) return 1
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return 1
   if (axis?.scale_type === 'piecewise') return 1
-  if (axis?.scale_type === 'log' && min > 0 && max > 0) {
-    const span = Math.log10(max / min)
+  if (axis?.scale_type === 'log') {
+    // Защита от битых старых данных: лог-диапазон всегда положительный.
+    const low = min > 0 ? min : MIN_LOG_DOMAIN
+    const high = max > low ? max : low * 10
+    const span = Math.log10(high / low)
     return span > 0 ? span : 1
   }
-  return max - min
+  return max > min ? max - min : 1
 }
 
 export function buildScale(scaleType, domain, range, { clamp = true } = {}) {
-  let [a, b] = domain
+  let [a, b] = Array.isArray(domain) ? domain : []
   const isLog = scaleType === 'log'
   if (!Number.isFinite(a) || !Number.isFinite(b)) {
     a = isLog ? 0.3 : 0
     b = isLog ? 2 : 1
   }
   if (isLog) {
-    if (a <= 0) a = Math.min(MIN_LOG_DOMAIN, Math.abs(b) * 0.01 || MIN_LOG_DOMAIN)
-    if (a <= 0) a = MIN_LOG_DOMAIN
-    if (b <= 0) b = a * 10
-  }
-  if (!(a < b)) {
-    if (isLog) b = a * 10
-    else b = a + 1
+    // Лог-шкала не определена при min/max <= 0: подменяем безопасным
+    // положительным доменом, чтобы не получить NaN/прямую вместо графика.
+    if (!(Number.isFinite(a) && a > 0)) {
+      const positiveB = Number.isFinite(b) && b > 0 ? b : 10
+      a = Math.min(MIN_LOG_DOMAIN, positiveB * 0.01)
+      if (!(a > 0)) a = MIN_LOG_DOMAIN
+    }
+    if (!(Number.isFinite(b) && b > 0)) b = a * 10
+    if (!(a < b)) b = a * 10
+  } else if (!(a < b)) {
+    b = a + 1
   }
   return isLog
     ? scaleLog({ domain: [a, b], range, base: 10, clamp })

@@ -68,6 +68,42 @@ describe('chartConfig — нормализация', () => {
     expect(linSplit.minor).toEqual([1, 3])
   })
 
+  it('не принимает log-ось с min<=0 и нормализует смешанные оси', () => {
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10 },
+        { id: 'y', orientation: 'left', scale_type: 'log', min: 0, max: 1000 },
+        { id: 'y2', orientation: 'right', scale_type: 'log', min: -50, max: 0 },
+      ],
+    })
+    const xAxis = axes.items.find(a => a.id === 'x')
+    const yAxis = axes.items.find(a => a.id === 'y')
+    const y2Axis = axes.items.find(a => a.id === 'y2')
+    expect(xAxis).toMatchObject({ scale_type: 'linear', min: 0, max: 10 })
+    expect(yAxis.scale_type).toBe('log')
+    expect(yAxis.min).toBeGreaterThan(0)
+    expect(yAxis.max).toBeGreaterThan(yAxis.min)
+    expect(y2Axis.scale_type).toBe('log')
+    expect(y2Axis.min).toBeGreaterThan(0)
+    expect(y2Axis.max).toBeGreaterThan(y2Axis.min)
+  })
+
+  it('не оставляет log-ось с min<=0 даже при равных/обратных границах и log-fallback', () => {
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'log', min: 5, max: 2 },
+        { id: 'y', orientation: 'left', scale_type: 'log', min: 0, max: 0 },
+      ],
+    }, { xDomain: [0, 10], yDomain: [-1, 5], scaleType: 'log' })
+    for (const axis of axes.items) {
+      expect(axis.scale_type).toBe('log')
+      expect(axis.min).toBeGreaterThan(0)
+      expect(axis.max).toBeGreaterThan(axis.min)
+    }
+  })
+
   it('нормализует независимые шкалы X/Y и чинит битые привязки слоёв', () => {
     const axes = normalizeAxes({
       primary_x: 'x', primary_y: 'y',
@@ -80,9 +116,38 @@ describe('chartConfig — нормализация', () => {
     })
     expect(axes.items.find(a => a.id === 'x').scale_type).toBe('linear')
     expect(axes.items.find(a => a.id === 'y').scale_type).toBe('log')
+    expect(axes.items.find(a => a.id === 'x')).toMatchObject({ label_pos: 'end', label_offset: 0 })
     expect(getLayerAxes(axes, 'EFFICIENCY').yAxis.id).toBe('eta')
     expect(axes.layer_axes.POWER.x_axis).toBe('x')
     expect(axes.layer_axes.TIP_SPEED).toEqual({ x_axis: 'x', y_axis: 'y' })
+  })
+
+  it('сохраняет настройки положения и сдвига подписи оси', () => {
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10, label_pos: 'start', label_offset: -12 },
+        { id: 'y', orientation: 'left', scale_type: 'linear', min: 0, max: 10, label_pos: 'middle', label_offset: 8 },
+        { id: 'y2', orientation: 'right', scale_type: 'linear', min: 0, max: 10, label_pos: 'invalid', label_offset: 'abc' },
+      ],
+    })
+    expect(axes.items.find(a => a.id === 'x')).toMatchObject({ label_pos: 'start', label_offset: -12 })
+    expect(axes.items.find(a => a.id === 'y')).toMatchObject({ label_pos: 'middle', label_offset: 8 })
+    expect(axes.items.find(a => a.id === 'y2')).toMatchObject({ label_pos: 'end', label_offset: 0 })
+  })
+
+  it('сохраняет настраиваемый диапазон подписей шкалы оси', () => {
+    const axes = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10 },
+        { id: 'y', orientation: 'left', scale_type: 'linear', min: 0, max: 2000, tick_label_min: 0, tick_label_max: 1000 },
+        { id: 'y2', orientation: 'right', scale_type: 'linear', min: 0.22, max: 0.42, tick_label_min: 0.32 },
+      ],
+    })
+    expect(axes.items.find(a => a.id === 'x')).toMatchObject({ tick_label_min: null, tick_label_max: null })
+    expect(axes.items.find(a => a.id === 'y')).toMatchObject({ tick_label_min: 0, tick_label_max: 1000 })
+    expect(axes.items.find(a => a.id === 'y2')).toMatchObject({ tick_label_min: 0.32, tick_label_max: null })
   })
 
   it('сохраняет зафиксированный масштаб px_per_unit на осях', () => {
@@ -247,6 +312,15 @@ describe('chartMath — шкалы, zoom, калибровка', () => {
     const lin = buildScale('linear', [0, 10], [0, 100])
     expect(lin(2.5)).toBeCloseTo(25)
     expect(lin.invert(75)).toBeCloseTo(7.5)
+  })
+
+  it('buildScale log с min<=0 не ломается и остаётся обратимым', () => {
+    for (const domain of [[0, 10], [0, 0], [-5, -1], [5, 0]]) {
+      const scale = buildScale('log', domain, [0, 100])
+      expect(Number.isFinite(scale(1))).toBe(true)
+      expect(Number.isFinite(scale.invert(50))).toBe(true)
+      expect(scale.invert(50)).toBeGreaterThan(0)
+    }
   })
 
   it('createViewScales строит видимые домены с независимыми осями и zoom/pan', () => {

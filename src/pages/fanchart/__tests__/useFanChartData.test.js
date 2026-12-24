@@ -517,6 +517,67 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.chartData[0].points).toHaveLength(2)
   })
 
+  it('загружает битые log-оси (min<=0) с безопасными границами и не сохраняет их', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    const broken = {
+      ...chart1, id: 1270, product_external_id: 'К-5-180', rpm: 1500,
+      x_min: 0, x_max: 10, y_min: 0, y_max: 1000, scale_type: 'log',
+      axes: {
+        primary_x: 'x', primary_y: 'y',
+        items: [
+          { id: 'x', orientation: 'bottom', label: 'Q', scale_type: 'log', min: 0, max: 10 },
+          { id: 'y', orientation: 'left', label: 'Pv', scale_type: 'log', min: 0, max: 1000 },
+        ],
+      },
+    }
+    await act(async () => { await result.current.handleSelectChart(broken) })
+    const xAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_x)
+    const yAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_y)
+    expect(xAxis.scale_type).toBe('log')
+    expect(xAxis.min).toBeGreaterThan(0)
+    expect(xAxis.max).toBeGreaterThan(xAxis.min)
+    expect(yAxis.scale_type).toBe('log')
+    expect(yAxis.min).toBeGreaterThan(0)
+    expect(yAxis.max).toBeGreaterThan(yAxis.min)
+    expect(result.current.selectedChart.x_min).toBeGreaterThan(0)
+    expect(result.current.selectedChart.y_min).toBeGreaterThan(0)
+
+    selectionApi.fanChartSave.mockResolvedValue(ok({ success: true }))
+    await act(async () => { await result.current.handleSave() })
+    const payload = selectionApi.fanChartSave.mock.calls[0][1]
+    const payloadX = payload.axes.items.find(a => a.id === payload.axes.primary_x)
+    const payloadY = payload.axes.items.find(a => a.id === payload.axes.primary_y)
+    expect(payloadX.min).toBeGreaterThan(0)
+    expect(payloadY.min).toBeGreaterThan(0)
+    expect(payload.x_min).toBeGreaterThan(0)
+    expect(payload.y_min).toBeGreaterThan(0)
+  })
+
+  it('сохраняет корректные смешанные оси: X linear с min=0, Y log положительный', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    const mixed = {
+      ...chart1, id: 1271, x_min: 0, x_max: 10, y_min: 1, y_max: 100,
+      scale_type: 'log',
+      axes: {
+        primary_x: 'x', primary_y: 'y',
+        items: [
+          { id: 'x', orientation: 'bottom', label: 'Q', scale_type: 'linear', min: 0, max: 10 },
+          { id: 'y', orientation: 'left', label: 'Pv', scale_type: 'log', min: 1, max: 100 },
+        ],
+      },
+    }
+    await act(async () => { await result.current.handleSelectChart(mixed) })
+    selectionApi.fanChartSave.mockResolvedValue(ok({ success: true }))
+    await act(async () => { await result.current.handleSave() })
+    const payload = selectionApi.fanChartSave.mock.calls[0][1]
+    const payloadX = payload.axes.items.find(a => a.id === payload.axes.primary_x)
+    const payloadY = payload.axes.items.find(a => a.id === payload.axes.primary_y)
+    expect(payloadX).toMatchObject({ scale_type: 'linear', min: 0, max: 10 })
+    expect(payloadY.scale_type).toBe('log')
+    expect(payloadY.min).toBe(1)
+    expect(payload.x_min).toBe(0)
+  })
+
   it('трассировка без выбранной кривой создаёт новую кривую в активном слое', async () => {
     const { result } = renderHook(() => useFanChartData())
     await act(async () => { await result.current.handleSelectChart(chart2) })
@@ -696,6 +757,124 @@ describe('useFanChartData — кривые и выноски', () => {
     const xAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_x)
     const yAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_y)
     expect(xAxis.px_per_unit / yAxis.px_per_unit).toBeCloseTo(2, 5)
+  })
+
+  it('не сжимает импортированный линейный график в полоску при scale_ratio=1', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    const imported = {
+      ...chart1,
+      id: 1272,
+      product_external_id: 'К-6,3-180',
+      rpm: 1000,
+      x_min: 3.40783,
+      x_max: 11.780597,
+      y_min: 145.8,
+      y_max: 616.8,
+      scale_type: 'linear',
+      scale_ratio: 1,
+      axes: {},
+      curves: [{
+        id: 11, curve_type: 'PRESSURE', label: 'n=1000 об/мин', points: [],
+      }],
+    }
+    await act(async () => { await result.current.handleSelectChart(imported) })
+    const xAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_x)
+    const yAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_y)
+    expect(xAxis.scale_type).toBe('linear')
+    expect(yAxis.scale_type).toBe('linear')
+    const ratio = xAxis.px_per_unit / yAxis.px_per_unit
+    // fit-соотношение для таких единиц ~80-100, а не дефолтная единица импорта.
+    expect(ratio).toBeGreaterThan(10)
+    const plotWidth = (imported.x_max - imported.x_min) * xAxis.px_per_unit
+    expect(plotWidth).toBeGreaterThan(300)
+  })
+
+  it('XLSX-контракт xSF=1/display_factor_x=1000: оси и точки в м³/ч, сохраняются канонические тыс.м³/ч', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    const imported = {
+      ...chart1,
+      id: 1378,
+      product_external_id: 'ВПК-2,5',
+      rpm: 3000,
+      x_min: 0,
+      x_max: 2.5,
+      y_min: 0,
+      y_max: 2000,
+      scale_type: 'linear',
+      scale_ratio: null,
+      x_scale_factor: 1,
+      display_factor_x: 1000,
+      y_scale_factor: 1,
+      display_factor_y: 1,
+      x_label: 'Q, м³/ч',
+      y_label: 'Pst, Па',
+      axes: {
+        primary_x: 'x', primary_y: 'y',
+        items: [
+          { id: 'x', orientation: 'bottom', label: 'Q, м³/ч', unit: 'м³/ч', scale_type: 'linear', min: 0, max: 2500 },
+          { id: 'y', orientation: 'left', label: 'Pst, Па', unit: 'Па', scale_type: 'linear', min: 0, max: 2000 },
+          { id: 'y2', orientation: 'right', label: 'N, кВт', unit: 'кВт', scale_type: 'linear', min: 0.22, max: 0.42 },
+        ],
+        layer_axes: {
+          PRESSURE: { x_axis: 'x', y_axis: 'y' },
+          POWER: { x_axis: 'x', y_axis: 'y2' },
+        },
+      },
+      curves: [
+        { id: 1, curve_type: 'PRESSURE', label: 'n=3000 об/мин', points: [{ x: 0.746445, y: 736.06 }] },
+        { id: 2, curve_type: 'POWER', label: 'Nвал, кВт', points: [{ x: 0.746445, y: 0.3386 }] },
+      ],
+    }
+    await act(async () => { await result.current.handleSelectChart(imported) })
+    const xAxis = result.current.axes.items.find(a => a.id === 'x')
+    const y2 = result.current.axes.items.find(a => a.id === 'y2')
+    expect(xAxis.min).toBe(0)
+    expect(xAxis.max).toBe(2500)
+    expect(y2.min).toBe(0.22)
+    expect(y2.max).toBe(0.42)
+    expect(result.current.axes.layer_axes.POWER.y_axis).toBe('y2')
+    expect(result.current.chartData[0].points[0].x).toBeCloseTo(746.445, 4)
+    expect(result.current.selectedChart.x_min).toBe(0)
+    expect(result.current.selectedChart.x_max).toBe(2.5)
+    expect(result.current.xDomain).toEqual([0, 2500])
+
+    selectionApi.fanChartSave.mockResolvedValue(ok({ success: true }))
+    await act(async () => { await result.current.handleSave() })
+    const payload = selectionApi.fanChartSave.mock.calls[0][1]
+    expect(payload.x_min).toBe(0)
+    expect(payload.x_max).toBe(2.5)
+    const payloadX = payload.axes.items.find(a => a.id === 'x')
+    expect(payloadX.min).toBe(0)
+    expect(payloadX.max).toBe(2500)
+    expect(payload.axes.layer_axes.POWER.y_axis).toBe('y2')
+  })
+
+  it('пересчитывает вырожденный сохранённый px_per_unit, превращающий поле в полоску', async () => {
+    const { result } = renderHook(() => useFanChartData())
+    const imported = {
+      ...chart1,
+      id: 1273,
+      product_external_id: 'К-6,3-180',
+      x_min: 3.40783,
+      x_max: 11.780597,
+      y_min: 145.8,
+      y_max: 616.8,
+      scale_type: 'linear',
+      scale_ratio: 1,
+      axes: {
+        primary_x: 'x', primary_y: 'y',
+        items: [
+          { id: 'x', orientation: 'bottom', label: 'Q', scale_type: 'linear', min: 3.40783, max: 11.780597, px_per_unit: 1 },
+          { id: 'y', orientation: 'left', label: 'Pst', scale_type: 'linear', min: 145.8, max: 616.8, px_per_unit: 1 },
+        ],
+      },
+      curves: [{ id: 12, curve_type: 'PRESSURE', label: 'n=1000 об/мин', points: [] }],
+    }
+    await act(async () => { await result.current.handleSelectChart(imported) })
+    const xAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_x)
+    const yAxis = result.current.axes.items.find(a => a.id === result.current.axes.primary_y)
+    expect(xAxis.px_per_unit / yAxis.px_per_unit).toBeGreaterThan(10)
+    expect((imported.x_max - imported.x_min) * xAxis.px_per_unit).toBeGreaterThan(300)
   })
 
   it('хранит масштаб поля для фиксации в осях и сбрасывает его при смене графика', async () => {

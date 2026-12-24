@@ -71,6 +71,17 @@ export const selectionApi = {
         return { ok: res.ok, data: await res.json() };
     },
 
+    async fanChartDelete(chartId) {
+        const res = await apiFetch(`${BASE}/fan-charts/${chartId}/`, {
+            method: 'DELETE',
+        });
+        let data = {};
+        if (res.status !== 204) {
+            try { data = await res.json(); } catch { data = {}; }
+        }
+        return { ok: res.ok, data };
+    },
+
     async fanChartDetail(chartId) {
         const res = await apiFetch(`${BASE}/fan-charts/${chartId}/`);
         return { ok: res.ok, data: await res.json() };

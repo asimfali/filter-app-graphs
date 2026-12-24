@@ -280,8 +280,14 @@ export default function FanChartEditor({
   useEffect(() => {
     if (!onPlotScaleChange) return
     if (!(plotScaleX > 0 && plotScaleY > 0)) return
-    onPlotScaleChange({ chartKey, x: plotScaleX, y: plotScaleY })
-  }, [onPlotScaleChange, chartKey, plotScaleX, plotScaleY])
+    onPlotScaleChange({
+      chartKey,
+      x: plotScaleX,
+      y: plotScaleY,
+      availW: Math.max(10, width - baseMargin.left - baseMargin.right),
+      availH: Math.max(10, height - baseMargin.top - baseMargin.bottom),
+    })
+  }, [onPlotScaleChange, chartKey, plotScaleX, plotScaleY, width, height, baseMargin])
 
   const curvesRef = useRef(curves)
   useEffect(() => { curvesRef.current = curves }, [curves])
