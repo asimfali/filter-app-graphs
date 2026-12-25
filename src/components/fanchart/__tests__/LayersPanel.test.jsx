@@ -19,11 +19,13 @@ describe('LayersPanel — настройки префикса, суффикса 
     const widthInputs = screen.getAllByTitle(/Толщина линий слоя/)
     const fontInputs = screen.getAllByTitle(/Высота шрифта меток/)
     const labelWidthInputs = screen.getAllByTitle(/Толщина линий выносок/)
+    const lineTypeSelects = screen.getAllByTitle('Тип линии слоя')
 
     // POWER — третий слой в порядке CURVE_TYPE_ORDER
     expect(prefixInputs[2].value).toBe('Nу=')
     expect(suffixInputs[2].value).toBe('кВт')
     expect(Number(widthInputs[2].value)).toBe(2.5)
+    expect(lineTypeSelects[2].value).toBe('solid')
     expect(Number(fontInputs[2].value)).toBe(10)
     expect(Number(labelWidthInputs[2].value)).toBe(0.75)
 
@@ -34,6 +36,9 @@ describe('LayersPanel — настройки префикса, суффикса 
 
     fireEvent.change(widthInputs[2], { target: { value: '5' } })
     expect(onChange.mock.calls.at(-1)[0].layers.POWER.line_width).toBe(5)
+
+    fireEvent.change(lineTypeSelects[2], { target: { value: 'dashed' } })
+    expect(onChange.mock.calls.at(-1)[0].layers.POWER.line_type).toBe('dashed')
 
     fireEvent.change(fontInputs[2], { target: { value: '16' } })
     expect(onChange.mock.calls.at(-1)[0].layers.POWER.label_font_size).toBe(16)

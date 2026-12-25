@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useRef, useEffect, useState } from 'react'
 import { selectionApi } from '../../api/selection'
 import {
-  defaultPrimaryAxes,
   defaultLayerSettings,
+  defaultPrimaryAxes,
   createDefaultCalibration,
   ensureCurveLabel,
   getLayerPrefix,
@@ -577,9 +577,8 @@ export default function useFanChartData() {
       }
     }
     setAxesState(nextAxes)
-    // Сохранённые в графике настройки слоёв — единственный источник истины.
-    // Глобальный localStorage их не перекрывает; при отсутствии настроек
-    // normalizeLayerSettings подставит обычные дефолты.
+    // Источник правды по слоям — layer_settings графика с сервера (drf_catalog_service);
+    // localStorage больше не перекрывает сохранённые настройки.
     setLayerSettingsState(normalizeLayerSettings(data.layer_settings))
     setAnnotationsState(normalizeAnnotations(data.annotations))
     setBackgroundImage(normalizeBackgroundUrl(data.background_image))

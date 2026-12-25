@@ -20,7 +20,7 @@ import TagFilterPanel from '../../components/fanchart/TagFilterPanel'
 import CurveNameModal from '../../components/fanchart/CurveNameModal'
 import { selectionApi } from '../../api/selection'
 import { axisScaleSpan, getPrimaryAxes } from './chartMath'
-import { normalizeAxes, normalizeLayerSettings, ensureCurveLabel, getCurveLabelPlaceholder, isCurveLabelPlacement } from './chartConfig'
+import { normalizeAxes, normalizeLayerSettings, normalizeLineType, ensureCurveLabel, getCurveLabelPlaceholder, isCurveLabelPlacement } from './chartConfig'
 import { filterChipLabel, normalizeChartFilters } from './filterTags'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
 import {
@@ -34,7 +34,7 @@ import {
   safeExportFileName,
 } from './exportChart'
 
-const LAYER_STYLE_FIELDS = ['color', 'opacity', 'line_width', 'label_font_size', 'label_line_width']
+const LAYER_STYLE_FIELDS = ['color', 'opacity', 'line_width', 'line_type', 'label_font_size', 'label_line_width']
 
 function toStoredDomain(value, displayFactor, scaleFactor) {
   const d = Number(displayFactor)
@@ -61,6 +61,8 @@ function mergeLayerAppearance(targetLayerSettings, sourceLayers) {
       if (field === 'opacity') {
         const n = Number(value)
         if (Number.isFinite(n)) next.opacity = Math.max(0, Math.min(1, n))
+      } else if (field === 'line_type') {
+        if (typeof value === 'string' && value) next.line_type = normalizeLineType(value)
       } else if (field === 'color') {
         if (typeof value === 'string' && value) next.color = value
       } else {

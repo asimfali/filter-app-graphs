@@ -59,6 +59,20 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(document.querySelectorAll('path.visx-linepath')).toHaveLength(2)
   })
 
+  it('рисует кривые слоя выбранным типом линии (сплошная/штрих/пунктир)', () => {
+    const dashed = normalizeLayerSettings({
+      layers: { PRESSURE: { line_type: 'dashed' }, EFFICIENCY: { line_type: 'dotted' } },
+    })
+    const { container } = setup({ layerSettings: dashed })
+    const paths = [...container.querySelectorAll('path.visx-linepath')]
+    expect(paths).toHaveLength(2)
+    expect(paths[0].getAttribute('stroke-dasharray')).toBe('8 5')
+    expect(paths[1].getAttribute('stroke-dasharray')).toBe('2 4')
+
+    const solid = setup()
+    expect(solid.container.querySelector('path.visx-linepath').getAttribute('stroke-dasharray')).toBeNull()
+  })
+
   it('метка мощности Nу= рисует «у» нижним индексом', () => {
     const powerCurve = {
       id: 'w1', curve_type: 'POWER', label: 'Nу=0,55 кВт',

@@ -67,6 +67,33 @@ export const DEFAULT_LAYER_LABEL_FONT_SIZES = {
   NETWORK: 10,
 }
 
+// Тип линии (штриховка) кривых слоя; настраивается в панели слоёв и
+// сохраняется в layer_settings графика (layer_settings.layers[type].line_type).
+export const LAYER_LINE_TYPES = ['solid', 'dashed', 'dotted', 'dashdot']
+
+export const LAYER_LINE_TYPE_LABELS = {
+  solid: 'Сплошная',
+  dashed: 'Штриховая',
+  dotted: 'Пунктирная',
+  dashdot: 'Штрихпунктирная',
+}
+
+export const DEFAULT_LAYER_LINE_TYPES = {
+  PRESSURE: 'solid',
+  EFFICIENCY: 'solid',
+  POWER: 'solid',
+  TIP_SPEED: 'solid',
+  NETWORK: 'solid',
+}
+
+// SVG stroke-dasharray для каждого типа линии (null — сплошная).
+export const LAYER_LINE_TYPE_DASHARRAYS = {
+  solid: null,
+  dashed: '8 5',
+  dotted: '2 4',
+  dashdot: '10 4 2 4',
+}
+
 export const DEFAULT_AXIS_GRID_STYLE = {
   axis_line_width: 1,
   grid_major_width: 1,
@@ -146,6 +173,21 @@ export function getLayerLabelLineWidth(curveType, layerSettings = null) {
   return DEFAULT_LAYER_LABEL_LINE_WIDTHS[curveType] ?? 0.75
 }
 
+export function normalizeLineType(value) {
+  return LAYER_LINE_TYPES.includes(value) ? value : 'solid'
+}
+
+export function getLayerLineType(curveType, layerSettings = null) {
+  const configured = layerSettings?.layers?.[curveType]?.line_type
+  return LAYER_LINE_TYPES.includes(configured)
+    ? configured
+    : (DEFAULT_LAYER_LINE_TYPES[curveType] ?? 'solid')
+}
+
+export function getLineTypeDasharray(lineType) {
+  return LAYER_LINE_TYPE_DASHARRAYS[normalizeLineType(lineType)] ?? null
+}
+
 export function getCurveLabelPlaceholder(curveType) {
   return DEFAULT_LAYER_PLACEHOLDERS[curveType] ?? 'Метка кривой'
 }
@@ -223,6 +265,7 @@ export function defaultLayerSettings() {
       prefix: DEFAULT_LAYER_PREFIXES[type],
       suffix: DEFAULT_LAYER_SUFFIXES[type],
       line_width: DEFAULT_LAYER_LINE_WIDTHS[type],
+      line_type: DEFAULT_LAYER_LINE_TYPES[type],
       label_font_size: DEFAULT_LAYER_LABEL_FONT_SIZES[type],
       label_line_width: DEFAULT_LAYER_LABEL_LINE_WIDTHS[type],
     }])),
@@ -253,6 +296,9 @@ export function normalizeLayerSettings(raw) {
         line_width: Number.isFinite(Number(src.line_width)) && Number(src.line_width) > 0
           ? Math.max(0.5, Math.min(12, Number(src.line_width)))
           : layers[type].line_width,
+        line_type: LAYER_LINE_TYPES.includes(src.line_type)
+          ? src.line_type
+          : layers[type].line_type,
         label_font_size: Number.isFinite(Number(src.label_font_size)) && Number(src.label_font_size) > 0
           ? Math.max(6, Math.min(48, Number(src.label_font_size)))
           : layers[type].label_font_size,

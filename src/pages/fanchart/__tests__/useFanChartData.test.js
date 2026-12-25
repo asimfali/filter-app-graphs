@@ -686,18 +686,29 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.activeCurveId).toBeNull()
   })
 
-  it('серверные layer_settings важнее localStorage, а сохранение отправляет актуальные цвета слоёв', async () => {
+  it('слои берутся из layer_settings графика с сервера, а сохранение отправляет актуальные настройки', async () => {
     // Старый глобальный черновик из прежней версии редактора не должен
     // перекрывать сохранённую конфигурацию графика.
     localStorage.setItem('fanchart_layer_settings_v1', JSON.stringify({
-      layers: { POWER: { color: '#ff0000', line_width: 5, suffix: 'Вт' } },
+      order: ['POWER', 'PRESSURE'],
+      layers: { POWER: { color: '#ff0000', line_width: 5, suffix: 'Вт', line_type: 'dotted' } },
     }))
     const { result } = renderHook(() => useFanChartData())
+    // Новый/неоткрытый график — дефолтные настройки, не старые глобальные.
     expect(result.current.layerSettings.layers.POWER.color).toBe('#0072b6')
+    expect(result.current.layerSettings.layers.POWER.line_width).toBe(2.5)
+    expect(result.current.layerSettings.layers.POWER.line_type).toBe('solid')
 
     const savedLayers = {
       PRESSURE: { visible: true, color: '#1f4fbf', opacity: 0.9, line_width: 3 },
-      POWER: { visible: false, color: '#c2410c', opacity: 0.7, line_width: 4, suffix: 'кВт' },
+      POWER: {
+        visible: false,
+        color: '#c2410c',
+        opacity: 0.7,
+        line_width: 4,
+        suffix: 'кВт',
+        line_type: 'dashed',
+      },
     }
     await act(async () => {
       await result.current.handleSelectChart({
@@ -709,23 +720,31 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.layerSettings.order.slice(0, 2)).toEqual(['POWER', 'PRESSURE'])
     expect(result.current.layerSettings.layers.POWER).toMatchObject(savedLayers.POWER)
     expect(result.current.layerSettings.layers.PRESSURE).toMatchObject(savedLayers.PRESSURE)
+    expect(result.current.layerSettings.layers.POWER.line_type).toBe('dashed')
 
     act(() => {
       result.current.setLayerSettings(prev => ({
         ...prev,
         layers: {
           ...prev.layers,
-          POWER: { ...prev.layers.POWER, color: '#0f766e', line_width: 2.5, visible: true },
+          POWER: {
+            ...prev.layers.POWER,
+            color: '#0f766e',
+            line_width: 6,
+            visible: true,
+            line_type: 'dashdot',
+          },
         },
       }))
     })
+    expect(result.current.layerSettings.layers.POWER.line_type).toBe('dashdot')
     selectionApi.fanChartSave.mockResolvedValue(ok({ success: true, data: { curves: [] } }))
     await act(async () => { await result.current.handleSave() })
 
     expect(selectionApi.fanChartSave).toHaveBeenCalledTimes(1)
     const payload = selectionApi.fanChartSave.mock.calls[0][1]
     expect(payload.layer_settings.layers.POWER).toMatchObject({
-      color: '#0f766e', line_width: 2.5, visible: true, opacity: 0.7,
+      color: '#0f766e', line_width: 6, visible: true, opacity: 0.7, line_type: 'dashdot',
     })
     expect(payload.layer_settings.layers.PRESSURE).toMatchObject({
       color: '#1f4fbf', opacity: 0.9, line_width: 3,
@@ -734,6 +753,8 @@ describe('useFanChartData — кривые и выноски', () => {
     // который редактор подставляет при следующей загрузке.
     expect(JSON.parse(localStorage.getItem('fanchart_layer_settings_v1')).layers.POWER.color)
       .toBe('#ff0000')
+    expect(JSON.parse(localStorage.getItem('fanchart_layer_settings_v1')).layers.POWER.line_type)
+      .toBe('dotted')
   })
 
   it('новый график без серверных layer_settings получает обычные дефолты, а не localStorage', () => {
