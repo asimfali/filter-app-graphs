@@ -686,35 +686,74 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.activeCurveId).toBeNull()
   })
 
-  it('настройки слоёв запоминаются глобально и применяются к другим графикам', async () => {
-    const { result, unmount } = renderHook(() => useFanChartData())
+  it('серверные layer_settings важнее localStorage, а сохранение отправляет актуальные цвета слоёв', async () => {
+    // Старый глобальный черновик из прежней версии редактора не должен
+    // перекрывать сохранённую конфигурацию графика.
+    localStorage.setItem('fanchart_layer_settings_v1', JSON.stringify({
+      layers: { POWER: { color: '#ff0000', line_width: 5, suffix: 'Вт' } },
+    }))
+    const { result } = renderHook(() => useFanChartData())
+    expect(result.current.layerSettings.layers.POWER.color).toBe('#0072b6')
+
+    const savedLayers = {
+      PRESSURE: { visible: true, color: '#1f4fbf', opacity: 0.9, line_width: 3 },
+      POWER: { visible: false, color: '#c2410c', opacity: 0.7, line_width: 4, suffix: 'кВт' },
+    }
+    await act(async () => {
+      await result.current.handleSelectChart({
+        ...chart1,
+        layer_settings: { order: ['POWER', 'PRESSURE'], layers: savedLayers },
+      })
+    })
+
+    expect(result.current.layerSettings.order.slice(0, 2)).toEqual(['POWER', 'PRESSURE'])
+    expect(result.current.layerSettings.layers.POWER).toMatchObject(savedLayers.POWER)
+    expect(result.current.layerSettings.layers.PRESSURE).toMatchObject(savedLayers.PRESSURE)
+
     act(() => {
       result.current.setLayerSettings(prev => ({
         ...prev,
         layers: {
           ...prev.layers,
-          POWER: { ...prev.layers.POWER, line_width: 5, suffix: 'Вт' },
+          POWER: { ...prev.layers.POWER, color: '#0f766e', line_width: 2.5, visible: true },
         },
       }))
     })
-    expect(result.current.layerSettings.layers.POWER.line_width).toBe(5)
-    const stored = JSON.parse(localStorage.getItem('fanchart_layer_settings_v1'))
-    expect(stored.layers.POWER.line_width).toBe(5)
-    expect(stored.layers.POWER.suffix).toBe('Вт')
-    unmount()
+    selectionApi.fanChartSave.mockResolvedValue(ok({ success: true, data: { curves: [] } }))
+    await act(async () => { await result.current.handleSave() })
 
-    const second = renderHook(() => useFanChartData())
-    expect(second.result.current.layerSettings.layers.POWER.line_width).toBe(5)
-    expect(second.result.current.layerSettings.layers.POWER.suffix).toBe('Вт')
+    expect(selectionApi.fanChartSave).toHaveBeenCalledTimes(1)
+    const payload = selectionApi.fanChartSave.mock.calls[0][1]
+    expect(payload.layer_settings.layers.POWER).toMatchObject({
+      color: '#0f766e', line_width: 2.5, visible: true, opacity: 0.7,
+    })
+    expect(payload.layer_settings.layers.PRESSURE).toMatchObject({
+      color: '#1f4fbf', opacity: 0.9, line_width: 3,
+    })
+    // localStorage — не место для публикуемых настроек слоёв и не черновик,
+    // который редактор подставляет при следующей загрузке.
+    expect(JSON.parse(localStorage.getItem('fanchart_layer_settings_v1')).layers.POWER.color)
+      .toBe('#ff0000')
+  })
 
-    await act(async () => {
-      await second.result.current.handleSelectChart({
-        ...chart1,
-        layer_settings: { layers: { POWER: { line_width: 2, suffix: 'кВт' } } },
+  it('новый график без серверных layer_settings получает обычные дефолты, а не localStorage', () => {
+    localStorage.setItem('fanchart_layer_settings_v1', JSON.stringify({
+      layers: { POWER: { color: '#ff0000', line_width: 5, suffix: 'Вт' } },
+    }))
+    const { result } = renderHook(() => useFanChartData())
+    act(() => {
+      result.current.handleChartCreated({
+        id: 'new_200', product_external_id: 'P-new', d_ratio: 1, temperature: 20,
+        source_page: null, xDomain: [0.3, 2], yDomain: [60, 1000], scaleType: 'log',
+        curves: [],
       })
     })
-    expect(second.result.current.layerSettings.layers.POWER.line_width).toBe(5)
-    expect(second.result.current.layerSettings.layers.POWER.suffix).toBe('Вт')
+    expect(result.current.layerSettings.layers.POWER).toMatchObject({
+      color: '#0072b6', line_width: 2.5, suffix: 'кВт',
+    })
+    expect(result.current.layerSettings.layers.PRESSURE).toMatchObject({
+      color: '#111827', visible: true, line_width: 3,
+    })
   })
 
   it('ширина графика не раздувается legacy scale_ratio сверх области редактора', async () => {

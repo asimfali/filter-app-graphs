@@ -45,7 +45,7 @@ export default function LayersPanel({
         Слои
       </div>
       <div className="text-[10px] text-gray-400 dark:text-gray-500 -mt-1">
-        Настройки запоминаются для всех графиков
+        Настройки сохраняются вместе с графиком
       </div>
       <div className="space-y-1">
         {order.map((type, idx) => {
