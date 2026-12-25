@@ -2,8 +2,11 @@
 import {
   CURVE_TYPE_ORDER,
   LAYER_LABELS,
+  LAYER_LINE_TYPES,
+  LAYER_LINE_TYPE_LABELS,
   getLayerLabelFontSize,
   getLayerLabelLineWidth,
+  getLayerLineType,
   getLayerLineWidth,
 } from '../../pages/fanchart/chartConfig'
 import ExactNumberInput from '../common/ExactNumberInput'
@@ -45,7 +48,7 @@ export default function LayersPanel({
         Слои
       </div>
       <div className="text-[10px] text-gray-400 dark:text-gray-500 -mt-1">
-        Настройки запоминаются для всех графиков
+        Настройки сохраняются в графике (кнопка «Сохранить»)
       </div>
       <div className="space-y-1">
         {order.map((type, idx) => {
@@ -53,6 +56,7 @@ export default function LayersPanel({
           const count = curves.filter(c => c.curve_type === type).length
           const isActive = activeLayer === type
           const lineWidth = getLayerLineWidth(type, layerSettings)
+          const lineType = getLayerLineType(type, layerSettings)
           const labelFontSize = getLayerLabelFontSize(type, layerSettings)
           const labelLineWidth = getLayerLabelLineWidth(type, layerSettings)
           return (
@@ -148,34 +152,49 @@ export default function LayersPanel({
                   />
                 </label>
               </div>
-              <div className="flex items-center gap-3 pl-0.5">
-                <label className="flex items-center gap-1 text-[10px] text-gray-400 dark:text-gray-500 min-w-0 flex-1">
-                  толщ.
+              <div className="flex items-center gap-2 pl-0.5">
+                <label className="flex items-center gap-1.5 text-[10px] text-gray-400 dark:text-gray-500 min-w-0 w-full">
+                  <span className="shrink-0">линия</span>
+                  <select
+                    value={lineType}
+                    onChange={e => patchLayer(type, { line_type: e.target.value })}
+                    className="flex-1 min-w-0 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300"
+                    title="Тип линии слоя"
+                  >
+                    {LAYER_LINE_TYPES.map(lt => (
+                      <option key={lt} value={lt}>{LAYER_LINE_TYPE_LABELS[lt] ?? lt}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="grid grid-cols-3 gap-2 pl-0.5">
+                <label className="flex items-center gap-1 text-[10px] text-gray-400 dark:text-gray-500 min-w-0">
+                  <span className="shrink-0">толщ.</span>
                   <ExactNumberInput
                     value={lineWidth}
                     min={0.5} max={12} step={0.5}
                     onCommit={v => patchLayer(type, { line_width: v })}
-                    className="w-12 min-w-0 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300"
+                    className="w-full min-w-0 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300"
                     title="Толщина линий слоя, px"
                   />
                 </label>
-                <label className="flex items-center gap-1 text-[10px] text-gray-400 dark:text-gray-500 min-w-0 flex-1">
-                  шрифт
+                <label className="flex items-center gap-1 text-[10px] text-gray-400 dark:text-gray-500 min-w-0">
+                  <span className="shrink-0">шрифт</span>
                   <ExactNumberInput
                     value={labelFontSize}
                     min={6} max={48} step={1}
                     onCommit={v => patchLayer(type, { label_font_size: v })}
-                    className="w-11 min-w-0 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300"
+                    className="w-full min-w-0 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300"
                     title="Высота шрифта меток слоя, px"
                   />
                 </label>
-                <label className="flex items-center gap-1 text-[10px] text-gray-400 dark:text-gray-500 min-w-0 flex-1">
-                  вын.
+                <label className="flex items-center gap-1 text-[10px] text-gray-400 dark:text-gray-500 min-w-0">
+                  <span className="shrink-0">вын.</span>
                   <ExactNumberInput
                     value={labelLineWidth}
                     min={0.2} max={6} step={0.1}
                     onCommit={v => patchLayer(type, { label_line_width: v })}
-                    className="w-11 min-w-0 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300"
+                    className="w-full min-w-0 text-[10px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-0.5 text-gray-700 dark:text-gray-300"
                     title="Толщина линий выносок слоя, px"
                   />
                 </label>

@@ -686,35 +686,43 @@ describe('useFanChartData — кривые и выноски', () => {
     expect(result.current.activeCurveId).toBeNull()
   })
 
-  it('настройки слоёв запоминаются глобально и применяются к другим графикам', async () => {
-    const { result, unmount } = renderHook(() => useFanChartData())
+  it('слои берутся из layer_settings графика с сервера; localStorage не перекрывает серверные', async () => {
+    localStorage.setItem('fanchart_layer_settings_v1', JSON.stringify({
+      order: ['POWER', 'PRESSURE'],
+      layers: { POWER: { line_width: 5, suffix: 'Вт', line_type: 'dotted' } },
+    }))
+    const { result } = renderHook(() => useFanChartData())
+    // Новый/неоткрытый график — дефолтные настройки, не старые глобальные.
+    expect(result.current.layerSettings.layers.POWER.line_width).toBe(2.5)
+    expect(result.current.layerSettings.layers.POWER.line_type).toBe('solid')
+
+    await act(async () => {
+      await result.current.handleSelectChart({
+        ...chart1,
+        layer_settings: {
+          layers: { POWER: { line_width: 2, suffix: 'кВт', line_type: 'dashed' } },
+        },
+      })
+    })
+    expect(result.current.layerSettings.layers.POWER.line_width).toBe(2)
+    expect(result.current.layerSettings.layers.POWER.suffix).toBe('кВт')
+    expect(result.current.layerSettings.layers.POWER.line_type).toBe('dashed')
+
     act(() => {
       result.current.setLayerSettings(prev => ({
         ...prev,
         layers: {
           ...prev.layers,
-          POWER: { ...prev.layers.POWER, line_width: 5, suffix: 'Вт' },
+          POWER: { ...prev.layers.POWER, line_width: 6, line_type: 'dashdot' },
         },
       }))
     })
-    expect(result.current.layerSettings.layers.POWER.line_width).toBe(5)
-    const stored = JSON.parse(localStorage.getItem('fanchart_layer_settings_v1'))
-    expect(stored.layers.POWER.line_width).toBe(5)
-    expect(stored.layers.POWER.suffix).toBe('Вт')
-    unmount()
-
-    const second = renderHook(() => useFanChartData())
-    expect(second.result.current.layerSettings.layers.POWER.line_width).toBe(5)
-    expect(second.result.current.layerSettings.layers.POWER.suffix).toBe('Вт')
-
-    await act(async () => {
-      await second.result.current.handleSelectChart({
-        ...chart1,
-        layer_settings: { layers: { POWER: { line_width: 2, suffix: 'кВт' } } },
-      })
-    })
-    expect(second.result.current.layerSettings.layers.POWER.line_width).toBe(5)
-    expect(second.result.current.layerSettings.layers.POWER.suffix).toBe('Вт')
+    expect(result.current.layerSettings.layers.POWER.line_type).toBe('dashdot')
+    selectionApi.fanChartSave.mockResolvedValueOnce(ok({ success: true }))
+    await act(async () => { await result.current.handleSave() })
+    const payload = selectionApi.fanChartSave.mock.calls.at(-1)[1]
+    expect(payload.layer_settings.layers.POWER.line_width).toBe(6)
+    expect(payload.layer_settings.layers.POWER.line_type).toBe('dashdot')
   })
 
   it('ширина графика не раздувается legacy scale_ratio сверх области редактора', async () => {
