@@ -10,7 +10,9 @@ import {
   defaultLayerSettings,
   getLayerLabelFontSize,
   getLayerLabelLineWidth,
+  getLayerLineType,
   getLayerLineWidth,
+  getLineTypeDasharray,
   normalizeAxes,
   isCurveLabelPlacement,
   LAYER_LABELS,
@@ -1248,6 +1250,9 @@ export default function FanChartEditor({
             const sorted = [...(curve.points || [])].sort((a, b) => a.x - b.x)
             const opacity = (layerCfg.opacity ?? 1) * (activeCurveId && !isActive ? 0.35 : 1)
             const lineWidth = getLayerLineWidth(curve.curve_type, resolvedLayerSettings)
+            const lineDasharray = getLineTypeDasharray(
+              getLayerLineType(curve.curve_type, resolvedLayerSettings),
+            )
 
             const isDraggingCopy = curveDrag && String(curveDrag.id) === String(curve.id)
             const curveInterpolation = curve.interpolation === 'linear' ? curveLinear : curveMonotoneX
@@ -1292,6 +1297,7 @@ export default function FanChartEditor({
                       curve={curveInterpolation}
                       stroke={color}
                       strokeWidth={lineWidth}
+                      strokeDasharray={lineDasharray || undefined}
                       fill="none"
                       opacity={opacity}
                       data-export-opacity={layerCfg.opacity ?? 1}

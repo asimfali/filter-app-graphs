@@ -15,6 +15,8 @@ import {
   normalizeAnnotations,
   normalizeAxes,
   normalizeCalibration,
+  getLayerLineType,
+  getLineTypeDasharray,
   normalizeLayerSettings,
 } from '../chartConfig'
 import {
@@ -171,9 +173,30 @@ describe('chartConfig — нормализация', () => {
     })
     expect(ls.order[0]).toBe('EFFICIENCY')
     expect(ls.order).toContain('PRESSURE')
-    expect(ls.layers.EFFICIENCY).toMatchObject({ visible: false, locked: true, opacity: 1 })
+    expect(ls.layers.EFFICIENCY).toMatchObject({ visible: false, locked: true, opacity: 1, line_type: 'solid' })
     expect(ls.layers.PRESSURE.visible).toBe(true)
+    expect(ls.layers.PRESSURE.line_type).toBe('solid')
     expect(defaultLayerSettings().order).toHaveLength(5)
+  })
+
+  it('нормализует и отдаёт тип линии слоя', () => {
+    const ls = normalizeLayerSettings({
+      layers: {
+        PRESSURE: { line_type: 'dashed' },
+        POWER: { line_type: 'dashdot' },
+        EFFICIENCY: { line_type: 'invalid' },
+      },
+    })
+    expect(ls.layers.PRESSURE.line_type).toBe('dashed')
+    expect(ls.layers.POWER.line_type).toBe('dashdot')
+    expect(ls.layers.EFFICIENCY.line_type).toBe('solid')
+    expect(getLayerLineType('PRESSURE', ls)).toBe('dashed')
+    expect(getLayerLineType('POWER', ls)).toBe('dashdot')
+    expect(getLayerLineType('TIP_SPEED', ls)).toBe('solid')
+    expect(getLineTypeDasharray('solid')).toBeNull()
+    expect(getLineTypeDasharray('dashed')).toBe('8 5')
+    expect(getLineTypeDasharray('dotted')).toBe('2 4')
+    expect(getLineTypeDasharray('dashdot')).toBe('10 4 2 4')
   })
 
   it('дефолтные префиксы слоёв и автоподстановка в метку', () => {
