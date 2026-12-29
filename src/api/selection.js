@@ -165,6 +165,174 @@ export const selectionApi = {
         return { ok: res.ok, data: await res.json() };
     },
 
+    // Справочник назначений стилей (редактор/печать/каталог/сайт/пользовательские).
+    async fanChartStylePurposes(params = {}) {
+        const qs = buildQuery(params)
+        const res = await apiFetch(`${BASE}/fan-chart-style-purposes/${qs}`)
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartStylePurposeCreate(payload) {
+        const res = await apiFetch(`${BASE}/fan-chart-style-purposes/`, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        })
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartStylePurposeUpdate(purposeId, payload) {
+        const res = await apiFetch(`${BASE}/fan-chart-style-purposes/${purposeId}/`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+        })
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartStylePurposeDelete(purposeId, { force = false } = {}) {
+        const qs = force ? '?force=1' : ''
+        const res = await apiFetch(`${BASE}/fan-chart-style-purposes/${purposeId}/${qs}`, {
+            method: 'DELETE',
+        })
+        let data = {}
+        if (res.status !== 204) {
+            try { data = await res.json(); } catch { data = {}; }
+        }
+        return { ok: res.ok, data }
+    },
+
+    // Справочник слоёв графиков и пресеты оформления слоёв.
+    async fanChartLayers(params = {}) {
+        const qs = buildQuery(params)
+        const res = await apiFetch(`${BASE}/fan-chart-layers/${qs}`)
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartLayer(layerId) {
+        const res = await apiFetch(`${BASE}/fan-chart-layers/${layerId}/`)
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartLayerCreate(payload) {
+        const res = await apiFetch(`${BASE}/fan-chart-layers/`, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        })
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartLayerUpdate(layerId, payload) {
+        const res = await apiFetch(`${BASE}/fan-chart-layers/${layerId}/`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+        })
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartLayerDelete(layerId, { force = false } = {}) {
+        const qs = force ? '?force=1' : ''
+        const res = await apiFetch(`${BASE}/fan-chart-layers/${layerId}/${qs}`, {
+            method: 'DELETE',
+        })
+        let data = {}
+        if (res.status !== 204) {
+            try { data = await res.json(); } catch { data = {}; }
+        }
+        return { ok: res.ok, data }
+    },
+
+    async fanChartLayerPresets(params = {}) {
+        const qs = buildQuery(params)
+        const res = await apiFetch(`${BASE}/fan-chart-layer-presets/${qs}`)
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartLayerPresetCreate(payload) {
+        const res = await apiFetch(`${BASE}/fan-chart-layer-presets/`, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        })
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartLayerPresetUpdate(presetId, payload) {
+        const res = await apiFetch(`${BASE}/fan-chart-layer-presets/${presetId}/`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+        })
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartLayerPresetDelete(presetId) {
+        const res = await apiFetch(`${BASE}/fan-chart-layer-presets/${presetId}/`, {
+            method: 'DELETE',
+        })
+        let data = {}
+        if (res.status !== 204) {
+            try { data = await res.json(); } catch { data = {}; }
+        }
+        return { ok: res.ok, data }
+    },
+
+    // Стили оформления графиков (пресеты) и привязки графика к пресетам.
+    async fanChartStyles(params = {}) {
+        const qs = buildQuery(params)
+        const res = await apiFetch(`${BASE}/fan-chart-styles/${qs}`)
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartStyle(presetId) {
+        const res = await apiFetch(`${BASE}/fan-chart-styles/${presetId}/`)
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartStyleCreate(payload) {
+        const res = await apiFetch(`${BASE}/fan-chart-styles/`, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        })
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartStyleUpdate(presetId, payload) {
+        const res = await apiFetch(`${BASE}/fan-chart-styles/${presetId}/`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+        })
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartStyleDelete(presetId) {
+        const res = await apiFetch(`${BASE}/fan-chart-styles/${presetId}/`, {
+            method: 'DELETE',
+        })
+        let data = {}
+        if (res.status !== 204) {
+            try { data = await res.json(); } catch { data = {}; }
+        }
+        return { ok: res.ok, data }
+    },
+
+    async fanChartStyleApply(presetId, { chartIds = [], purpose = 'universal' } = {}) {
+        const res = await apiFetch(`${BASE}/fan-chart-styles/${presetId}/apply/`, {
+            method: 'POST',
+            body: JSON.stringify({ chart_ids: chartIds, purpose }),
+        })
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartStylesLinks(chartId) {
+        const res = await apiFetch(`${BASE}/fan-charts/${chartId}/styles/`)
+        return { ok: res.ok, data: await res.json() }
+    },
+
+    async fanChartSetStylesLinks(chartId, links) {
+        const res = await apiFetch(`${BASE}/fan-charts/${chartId}/styles/`, {
+            method: 'PATCH',
+            body: JSON.stringify({ links }),
+        })
+        return { ok: res.ok, data: await res.json() }
+    },
+
     async fanChartExportPdfCmyk(imageBlob, { dpi = 300, filename = 'graph' } = {}) {
         const form = new FormData();
         form.append('image', imageBlob, `${filename}.png`);

@@ -1,0 +1,484 @@
+// Стили оформления графиков: именованные пресеты (FanChartStylePreset).
+// Пресет — шаблон визуального оформления: холст, шрифты, оси, сетка, слои,
+// выноски и экспорт. Данные графика (диапазоны, подписи осей, кривые,
+// калибровка, подложка, фильтры) пресет не трогает.
+// Схема settings v1 совпадает с контрактом с drf_catalog_service.
+
+import {
+  LAYER_LINE_TYPES,
+  normalizeLayerSettings,
+  normalizeLineType,
+} from './chartConfig'
+import {
+  getLayerDefinition,
+  getLayerOrder,
+  getRuntimeLayers,
+  isRuntimeLayersLoaded,
+} from './layerRegistry'
+
+export const STYLE_FONT_OPTIONS = [
+  { value: "'GOST Type B', sans-serif", label: 'ГОСТ тип Б' },
+  { value: 'Arial, Helvetica, sans-serif', label: 'Arial' },
+  { value: '"Times New Roman", Times, serif', label: 'Times New Roman' },
+  { value: 'Verdana, Geneva, sans-serif', label: 'Verdana' },
+  { value: 'sans-serif', label: 'Системный sans-serif' },
+  { value: 'serif', label: 'Системный serif' },
+  { value: 'monospace', label: 'Monospace' },
+]
+
+export const DEFAULT_FONT_FAMILY = "'GOST Type B', sans-serif"
+
+export const GRID_LINE_TYPES = LAYER_LINE_TYPES
+
+export const GRID_LINE_DASHARRAYS = {
+  solid: null,
+  dashed: '3 3',
+  dotted: '1 3',
+  dashdot: '8 3 2 3',
+}
+
+export const ANNOTATION_POINT_SHAPES = ['circle', 'square', 'diamond']
+
+function styleLayerDefaults() {
+  const layers = {}
+  for (const def of getRuntimeLayers()) {
+    layers[def.code] = {
+      visible: true,
+      locked: false,
+      color: def.color || '#111827',
+      opacity: def.opacity ?? 1,
+      line_width: def.line_width ?? 2,
+      line_type: def.line_type || 'solid',
+      label_font_size: def.label_font_size ?? 10,
+      label_line_width: def.label_line_width ?? 0.75,
+    }
+  }
+  return { order: getLayerOrder(), layers }
+}
+
+function styleLayerFallback(code) {
+  const def = getLayerDefinition(code)
+  if (def) {
+    return {
+      visible: true,
+      locked: false,
+      color: def.color || '#111827',
+      opacity: def.opacity ?? 1,
+      line_width: def.line_width ?? 2,
+      line_type: def.line_type || 'solid',
+      label_font_size: def.label_font_size ?? 10,
+      label_line_width: def.label_line_width ?? 0.75,
+    }
+  }
+  return {
+    visible: true,
+    locked: false,
+    color: '#111827',
+    opacity: 1,
+    line_width: 2,
+    line_type: 'solid',
+    label_font_size: 10,
+    label_line_width: 0.75,
+  }
+}
+
+export function defaultChartStyle() {
+  return {
+    version: 1,
+    canvas: {
+      chart_height: 0, // 0 = авто (как в редакторе)
+      background: '#ffffff',
+      background_opacity: 1,
+    },
+    typography: {
+      font_family: DEFAULT_FONT_FAMILY,
+      axis_label_size: 12,
+      tick_font_size: 10,
+      curve_label_size: 10,
+      annotation_font_size: 11,
+    },
+    axes: {
+      line_width: 1,
+      tick_size: 4,
+      tick_width: 1,
+      show_arrows: true,
+      arrow_length: 8,
+      arrow_width: 7,
+      color: '',
+      label_color: '',
+      tick_color: '',
+      per_axis: {},
+    },
+    grid: {
+      major_width: 1,
+      minor_width: 0.5,
+      color: '#d1d5db',
+      minor_color: '#e5e7eb',
+      opacity: 1,
+      line_type: 'dashed',
+      major_line_type: null,
+      minor_line_type: null,
+    },
+    layers: styleLayerDefaults(),
+    annotations: {
+      show_annotations: true,
+      show_curve_labels: true,
+      show_leader: true,
+      show_leader_point: false,
+      leader_point: {
+        size: 3,
+        color: '',
+        shape: 'circle',
+      },
+      color: '#111827',
+      font_size: 11,
+      line_width: 0.75,
+      label_background: '#ffffff',
+      label_background_opacity: 0.95,
+    },
+    export: {
+      background: '#ffffff',
+      padding: 12,
+      dpi: 300,
+    },
+  }
+}
+
+function num(value, fallback, min = -Infinity, max = Infinity) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(min, Math.min(max, n))
+}
+
+function bool(value, fallback) {
+  return typeof value === 'boolean' ? value : fallback
+}
+
+function color(value, fallback) {
+  return typeof value === 'string' ? value : fallback
+}
+
+function lineType(value, fallback) {
+  return LAYER_LINE_TYPES.includes(value) ? value : fallback
+}
+
+function optionalDistance(value, fallback = null) {
+  if (value === null || value === undefined || value === '') return fallback
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(0, Math.min(500, n))
+}
+
+function normalizePerAxis(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out = {}
+  for (const [axisId, value] of Object.entries(raw)) {
+    if (typeof axisId !== 'string' || !axisId) continue
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    const entry = {}
+    if (value.label_distance !== undefined && value.label_distance !== null && value.label_distance !== '') {
+      const d = optionalDistance(value.label_distance, null)
+      if (d != null) entry.label_distance = d
+    }
+    if (value.sublabel_distance !== undefined && value.sublabel_distance !== null && value.sublabel_distance !== '') {
+      const d = optionalDistance(value.sublabel_distance, null)
+      if (d != null) entry.sublabel_distance = d
+    }
+    if (typeof value.hide_ticks_under_label === 'boolean') {
+      entry.hide_ticks_under_label = value.hide_ticks_under_label
+    }
+    if (typeof value.hide_ticks_under_sublabel === 'boolean') {
+      entry.hide_ticks_under_sublabel = value.hide_ticks_under_sublabel
+    }
+    if (Object.keys(entry).length) out[axisId] = entry
+  }
+  return out
+}
+
+// Приводит произвольный settings пресета к полной схеме v1.
+// Используется в редакторе стилей и при рендере сохранённых пресетов.
+export function normalizeChartStyle(raw) {
+  const base = defaultChartStyle()
+  const src = raw && typeof raw === 'object' ? raw : {}
+  const canvasSrc = src.canvas && typeof src.canvas === 'object' ? src.canvas : {}
+  const typoSrc = src.typography && typeof src.typography === 'object' ? src.typography : {}
+  const axesSrc = { ...(src.axes && typeof src.axes === 'object' ? src.axes : {}) }
+  // Глобальные настройки подписей осей устарели: настраиваем только per-axis.
+  delete axesSrc.label_distance
+  delete axesSrc.sublabel_distance
+  delete axesSrc.hide_ticks_under_label
+  delete axesSrc.hide_ticks_under_sublabel
+  const gridSrc = src.grid && typeof src.grid === 'object' ? src.grid : {}
+  const layersSrc = src.layers && typeof src.layers === 'object' ? src.layers : {}
+  const annSrc = src.annotations && typeof src.annotations === 'object' ? src.annotations : {}
+  const pointSrc = annSrc.leader_point && typeof annSrc.leader_point === 'object'
+    ? annSrc.leader_point
+    : {}
+  const exportSrc = src.export && typeof src.export === 'object' ? src.export : {}
+
+  const layers = styleLayerDefaults()
+  const rawLayers = layersSrc.layers && typeof layersSrc.layers === 'object' ? layersSrc.layers : {}
+  const registryCodes = getLayerOrder()
+  const loaded = isRuntimeLayersLoaded()
+  const allCodes = loaded
+    ? [...new Set([
+      ...(Array.isArray(layersSrc.order)
+        ? layersSrc.order.filter(t => registryCodes.includes(t))
+        : []),
+      ...Object.keys(rawLayers).filter(t => registryCodes.includes(t)),
+      ...registryCodes,
+    ])]
+    : [...new Set([
+      ...(Array.isArray(layersSrc.order) ? layersSrc.order.filter(t => typeof t === 'string') : []),
+      ...Object.keys(rawLayers),
+      ...registryCodes,
+    ])]
+  if (Array.isArray(layersSrc.order) || allCodes.length) {
+    const order = (Array.isArray(layersSrc.order) ? layersSrc.order : [])
+      .filter(t => allCodes.includes(t))
+    layers.order = [...new Set([...order, ...allCodes])]
+  }
+  for (const type of allCodes) {
+    const lsrc = rawLayers[type] && typeof rawLayers[type] === 'object' ? rawLayers[type] : null
+    const baseLayer = layers.layers[type] || styleLayerFallback(type)
+    const target = { ...baseLayer, ...(lsrc || {}) }
+    target.visible = bool(lsrc?.visible, baseLayer.visible)
+    target.locked = bool(lsrc?.locked, baseLayer.locked)
+    target.color = color(lsrc?.color, baseLayer.color) || baseLayer.color
+    target.opacity = num(lsrc?.opacity, baseLayer.opacity, 0, 1)
+    target.line_width = num(lsrc?.line_width, baseLayer.line_width, 0.2, 24)
+    target.line_type = normalizeLineType(lsrc?.line_type ?? baseLayer.line_type)
+    target.label_font_size = num(lsrc?.label_font_size, baseLayer.label_font_size, 5, 72)
+    target.label_line_width = num(lsrc?.label_line_width, baseLayer.label_line_width, 0.1, 6)
+    if (typeof lsrc?.prefix === 'string') target.prefix = lsrc.prefix
+    if (typeof lsrc?.suffix === 'string') target.suffix = lsrc.suffix
+    layers.layers[type] = target
+  }
+
+  const gridLineType = lineType(gridSrc.line_type, base.grid.line_type)
+
+  return {
+    ...src,
+    version: 1,
+    canvas: {
+      ...canvasSrc,
+      chart_height: num(canvasSrc.chart_height, base.canvas.chart_height, 0, 4000),
+      background: color(canvasSrc.background, base.canvas.background),
+      background_opacity: num(canvasSrc.background_opacity, base.canvas.background_opacity, 0, 1),
+    },
+    typography: {
+      ...typoSrc,
+      font_family: typeof typoSrc.font_family === 'string' && typoSrc.font_family.trim()
+        ? typoSrc.font_family.trim()
+        : base.typography.font_family,
+      axis_label_size: num(typoSrc.axis_label_size, base.typography.axis_label_size, 5, 72),
+      tick_font_size: num(typoSrc.tick_font_size, base.typography.tick_font_size, 5, 72),
+      curve_label_size: num(typoSrc.curve_label_size, base.typography.curve_label_size, 5, 72),
+      annotation_font_size: num(typoSrc.annotation_font_size, base.typography.annotation_font_size, 5, 72),
+    },
+    axes: {
+      ...axesSrc,
+      line_width: num(axesSrc.line_width, base.axes.line_width, 0.2, 12),
+      tick_size: num(axesSrc.tick_size, base.axes.tick_size, 0, 40),
+      tick_width: num(axesSrc.tick_width, base.axes.tick_width, 0.1, 12),
+      show_arrows: bool(axesSrc.show_arrows, base.axes.show_arrows),
+      arrow_length: num(axesSrc.arrow_length, base.axes.arrow_length, 0, 40),
+      arrow_width: num(axesSrc.arrow_width, base.axes.arrow_width, 0, 40),
+      color: color(axesSrc.color, base.axes.color),
+      label_color: color(axesSrc.label_color, base.axes.label_color),
+      tick_color: color(axesSrc.tick_color, base.axes.tick_color),
+      per_axis: normalizePerAxis(axesSrc.per_axis),
+    },
+    grid: {
+      ...gridSrc,
+      major_width: num(gridSrc.major_width, base.grid.major_width, 0.1, 12),
+      minor_width: num(gridSrc.minor_width, base.grid.minor_width, 0.1, 12),
+      color: color(gridSrc.color, base.grid.color),
+      minor_color: color(gridSrc.minor_color, base.grid.minor_color),
+      opacity: num(gridSrc.opacity, base.grid.opacity, 0, 1),
+      line_type: gridLineType,
+      major_line_type: gridSrc.major_line_type == null
+        ? base.grid.major_line_type
+        : lineType(gridSrc.major_line_type, gridLineType),
+      minor_line_type: gridSrc.minor_line_type == null
+        ? base.grid.minor_line_type
+        : lineType(gridSrc.minor_line_type, gridLineType),
+    },
+    layers: {
+      ...layersSrc,
+      order: layers.order,
+      layers: layers.layers,
+    },
+    annotations: {
+      ...annSrc,
+      show_annotations: bool(annSrc.show_annotations, base.annotations.show_annotations),
+      show_curve_labels: bool(annSrc.show_curve_labels, base.annotations.show_curve_labels),
+      show_leader: bool(annSrc.show_leader, base.annotations.show_leader),
+      show_leader_point: bool(annSrc.show_leader_point, base.annotations.show_leader_point),
+      leader_point: {
+        size: num(pointSrc.size, base.annotations.leader_point.size, 0, 20),
+        color: color(pointSrc.color, base.annotations.leader_point.color),
+        shape: ANNOTATION_POINT_SHAPES.includes(pointSrc.shape)
+          ? pointSrc.shape
+          : base.annotations.leader_point.shape,
+      },
+      color: color(annSrc.color, base.annotations.color),
+      font_size: num(annSrc.font_size, base.annotations.font_size, 5, 72),
+      line_width: num(annSrc.line_width, base.annotations.line_width, 0.1, 12),
+      label_background: color(annSrc.label_background, base.annotations.label_background),
+      label_background_opacity: num(
+        annSrc.label_background_opacity,
+        base.annotations.label_background_opacity,
+        0,
+        1,
+      ),
+    },
+    export: {
+      ...exportSrc,
+      background: color(exportSrc.background, base.export.background),
+      padding: num(exportSrc.padding, base.export.padding, 0, 200),
+      dpi: num(exportSrc.dpi, base.export.dpi, 72, 1200),
+    },
+  }
+}
+
+// Пресет и стиль для назначения: link(purpose) -> link(universal) -> null.
+export function resolveStyleForPurpose(presets, styleLinks, purpose) {
+  const links = styleLinks && typeof styleLinks === 'object' ? styleLinks : {}
+  const list = Array.isArray(presets) ? presets : []
+  const pick = (key) => {
+    const id = links[key]
+    if (id == null) return null
+    return list.find(p => String(p.id) === String(id)) || null
+  }
+  const preset = pick(purpose) || (purpose !== 'universal' ? pick('universal') : null)
+  if (!preset) return null
+  return { preset, style: normalizeChartStyle(preset.settings) }
+}
+
+// Маппинг settings v1 -> плоские ключи axes.style (совпадает с резолвером
+// drf_catalog_service для site).
+export function styleToAxesStyle(style) {
+  if (!style) return {}
+  const out = {}
+  const typography = style.typography || {}
+  const axes = style.axes || {}
+  const grid = style.grid || {}
+  out.axis_line_width = axes.line_width
+  out.axis_arrow_length = axes.arrow_length
+  out.axis_arrow_width = axes.arrow_width
+  out.axis_show_arrows = axes.show_arrows
+  out.axis_tick_size = axes.tick_size
+  out.axis_tick_width = axes.tick_width
+  out.grid_major_width = grid.major_width
+  out.grid_minor_width = grid.minor_width
+  out.axis_label_font_size = typography.axis_label_size
+  out.axis_tick_font_size = typography.tick_font_size
+  out.font_family = typography.font_family
+  const gridLineType = grid.line_type || 'dashed'
+  out.grid_major_color = grid.color
+  out.grid_minor_color = grid.minor_color || grid.color
+  out.grid_opacity = grid.opacity
+  out.grid_line_type = gridLineType
+  out.grid_major_line_type = grid.major_line_type || gridLineType
+  out.grid_minor_line_type = grid.minor_line_type || gridLineType
+  if (axes.color) out.axis_color = axes.color
+  if (axes.label_color) out.axis_label_color = axes.label_color
+  if (axes.tick_color) out.axis_tick_color = axes.tick_color
+  if (axes.per_axis && typeof axes.per_axis === 'object' && Object.keys(axes.per_axis).length) {
+    out.axis_label_overrides = axes.per_axis
+  }
+  return out
+}
+
+export function applyStyleToAxes(axes, style) {
+  if (!axes || !style) return axes
+  return {
+    ...axes,
+    style: {
+      ...(axes.style || {}),
+      ...styleToAxesStyle(style),
+    },
+  }
+}
+
+// Объединяет стилевое оформление слоёв пресета с настройками графика.
+// Слой из пресета перекрывает оформление, prefix/suffix и прочие поля графика
+// сохраняются, если пресет их не задаёт.
+export function applyStyleToLayers(baseLayerSettings, style) {
+  const base = normalizeLayerSettings(baseLayerSettings)
+  if (!style) return base
+  const styleLayers = style.layers || {}
+  const layers = { ...base.layers }
+  const loaded = isRuntimeLayersLoaded()
+  const registered = new Set(getLayerOrder())
+  for (const [type, src] of Object.entries(styleLayers.layers || {})) {
+    if (!src || typeof src !== 'object') continue
+    if (loaded && !registered.has(type)) continue
+    const prev = layers[type] || styleLayerFallback(type)
+    layers[type] = {
+      ...prev,
+      visible: src.visible !== false,
+      locked: src.locked === true,
+      color: src.color || prev.color,
+      opacity: src.opacity ?? prev.opacity,
+      line_width: src.line_width ?? prev.line_width,
+      line_type: normalizeLineType(src.line_type ?? prev.line_type),
+      label_font_size: src.label_font_size ?? prev.label_font_size,
+      label_line_width: src.label_line_width ?? prev.label_line_width,
+      ...(typeof src.prefix === 'string' ? { prefix: src.prefix } : {}),
+      ...(typeof src.suffix === 'string' ? { suffix: src.suffix } : {}),
+    }
+  }
+  const allCodes = [...new Set([...Object.keys(layers), ...getLayerOrder()])]
+  const order = Array.isArray(styleLayers.order) && styleLayers.order.length
+    ? [...new Set([
+      ...styleLayers.order.filter(t => allCodes.includes(t)),
+      ...allCodes.filter(t => !styleLayers.order.includes(t)),
+    ])]
+    : (base.order?.length
+      ? [...new Set([...base.order.filter(t => allCodes.includes(t)), ...allCodes])]
+      : allCodes)
+  return { order, layers }
+}
+
+export function getStyleAnnotationConfig(style) {
+  if (!style) return null
+  const ann = style.annotations || {}
+  const point = ann.leader_point || {}
+  return {
+    showAnnotations: ann.show_annotations !== false,
+    showCurveLabels: ann.show_curve_labels !== false,
+    showLeader: ann.show_leader !== false,
+    showLeaderPoint: ann.show_leader_point === true,
+    leaderPoint: {
+      size: num(point.size, 3, 0, 20),
+      color: typeof point.color === 'string' && point.color ? point.color : (ann.color || '#111827'),
+      shape: ANNOTATION_POINT_SHAPES.includes(point.shape) ? point.shape : 'circle',
+    },
+    color: ann.color || '#111827',
+    fontSize: num(ann.font_size, 11, 5, 72),
+    lineWidth: num(ann.line_width, 0.75, 0.1, 12),
+    fontFamily: style.typography?.font_family || DEFAULT_FONT_FAMILY,
+    labelBackground: ann.label_background || '#ffffff',
+    labelBackgroundOpacity: num(ann.label_background_opacity, 0.95, 0, 1),
+  }
+}
+
+export function getStyleFontFamily(style) {
+  return style?.typography?.font_family || ''
+}
+
+export function getStyleChartHeight(style) {
+  const h = Number(style?.canvas?.chart_height)
+  return Number.isFinite(h) && h > 0 ? h : null
+}
+
+export function styleLineDasharray(lineType) {
+  return GRID_LINE_DASHARRAYS[lineType] ?? null
+}
+
+// Сериализация настроек для сохранения: полная схема v1.
+export function serializeChartStyle(style) {
+  return normalizeChartStyle(style)
+}

@@ -2,10 +2,9 @@
 import { useState, useEffect, useMemo } from 'react'
 import { X_UNITS, Y_UNITS } from '../../pages/fanchart/constants'
 import {
-  CURVE_TYPE_ORDER,
-  LAYER_LABELS,
   normalizeAxes,
 } from '../../pages/fanchart/chartConfig'
+import { getLayerLabel, getLayerOrder } from '../../pages/fanchart/layerRegistry'
 import { axisScaleSpan, getPrimaryAxes, isXAxis, isYAxis, formatTick } from '../../pages/fanchart/chartMath'
 import { createDerivedTransform } from '../../pages/fanchart/axisTransform'
 import Field from './Field'
@@ -1266,14 +1265,14 @@ export default function AxisSettingsPanel({
         <div className="pt-1 space-y-1">
           <div className="text-[10px] text-gray-400 uppercase tracking-wide">Привязка слоёв к осям</div>
           <div className="flex flex-wrap gap-3">
-            {CURVE_TYPE_ORDER.map(layerType => {
+            {getLayerOrder().map(layerType => {
               const pair = axesConfig.layer_axes?.[layerType] ?? {
                 x_axis: axesConfig.primary_x, y_axis: axesConfig.primary_y,
               }
               return (
                 <div key={layerType} className="flex items-center gap-1 text-xs">
                   <span className="text-gray-500 dark:text-gray-400">
-                    {LAYER_LABELS[layerType] ?? layerType}:
+                    {getLayerLabel(layerType, layerType)}:
                   </span>
                   <select
                     value={pair.x_axis}

@@ -698,6 +698,52 @@ describe('FanChartEditor — выноски', () => {
     expect(patch.anchor.y).toBeLessThan(60)
   })
 
+  it('при show_leader=false подписи остаются без линий-выносок и полок', () => {
+    const chartStyle = {
+      annotations: {
+        show_annotations: true,
+        show_curve_labels: true,
+        show_leader: false,
+        show_leader_point: true,
+        color: '#111827',
+        font_size: 11,
+        line_width: 0.75,
+      },
+    }
+    const annotation = {
+      id: 'a1', text: 'Выноска A1', curve_id: 'p1', point_index: 0,
+      anchor: { x: 2, y: 10 }, label: { x: 4, y: 20 },
+      color: '#111827', font_size: 11, show_leader: true, layer_type: 'PRESSURE',
+    }
+    const { container } = setup({
+      chartStyle,
+      annotations: [annotation],
+      onUpdateAnnotation: vi.fn(),
+    })
+    const labelGroup = [...container.querySelectorAll('[data-chart-labels] > g')]
+      .find(g => g.textContent.includes('n=100'))
+    expect(labelGroup).toBeTruthy()
+    expect(labelGroup.querySelector('[data-leader="true"]')).toBeNull()
+    expect(labelGroup.querySelector('[data-leader-shelf="true"]')).toBeNull()
+    expect(labelGroup.querySelector('[data-leader-point="true"]')).toBeNull()
+    const annGroup = container.querySelector('[data-annotation-id="a1"]')
+    expect(annGroup).toBeTruthy()
+    expect(annGroup.querySelector('[data-leader="true"]')).toBeNull()
+    expect(annGroup.querySelector('[data-leader-shelf="true"]')).toBeNull()
+  })
+
+  it('show_curve_labels=false скрывает автоматические подписи кривых', () => {
+    const chartStyle = {
+      annotations: {
+        show_annotations: true,
+        show_curve_labels: false,
+        show_leader: true,
+      },
+    }
+    const { container } = setup({ chartStyle })
+    expect(container.querySelector('[data-chart-labels]')).toBeNull()
+  })
+
   it('автометка кривой рисуется с полкой выноски', () => {
     const { container } = setup()
     const labelGroup = [...container.querySelectorAll('[data-chart-labels] > g')]
