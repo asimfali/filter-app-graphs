@@ -1,5 +1,5 @@
 /* eslint-disable react/prop-types */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import FanChartEditor from '../../components/common/FanChartEditor'
 import ConfirmModal from '../../components/common/ConfirmModal'
 import NetworkCurvePanel from '../../components/fanchart/NetworkCurvePanel'
@@ -16,11 +16,14 @@ import PointInspector from '../../components/fanchart/PointInspector'
 import DuplicateChartModal from '../../components/fanchart/DuplicateChartModal'
 import ChartInfoModal from '../../components/fanchart/ChartInfoModal'
 import ChartFiltersPanel from '../../components/fanchart/ChartFiltersPanel'
+import ChartStyleEditorModal from '../../components/fanchart/ChartStyleEditorModal'
+import LayerEditorModal from '../../components/fanchart/LayerEditorModal'
 import TagFilterPanel from '../../components/fanchart/TagFilterPanel'
 import CurveNameModal from '../../components/fanchart/CurveNameModal'
 import { selectionApi } from '../../api/selection'
 import { axisScaleSpan, getPrimaryAxes } from './chartMath'
 import { normalizeAxes, normalizeLayerSettings, normalizeLineType, ensureCurveLabel, getCurveLabelPlaceholder, isCurveLabelPlacement } from './chartConfig'
+import { applyStyleToAxes, getStyleChartHeight, resolveStyleForPurpose } from './stylePresets'
 import { filterChipLabel, normalizeChartFilters } from './filterTags'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
 import {
@@ -146,6 +149,8 @@ export default function FanChartEditorPanel({
   const [autoBindAllRunning, setAutoBindAllRunning] = useState(false)
   const [autoBindAllSummary, setAutoBindAllSummary] = useState(null)
   const [autoBindAllError, setAutoBindAllError] = useState('')
+  const [showStyleEditor, setShowStyleEditor] = useState(false)
+  const [showLayerEditor, setShowLayerEditor] = useState(false)
   const [namingCurveId, setNamingCurveId] = useState(null)
   const [snapEnabled, setSnapEnabled] = useState(false)
   const [labelPickMode, setLabelPickMode] = useState(false)
@@ -166,8 +171,36 @@ export default function FanChartEditorPanel({
     && String(editor.plotScale.chartKey) === String(editor.selectedChart.id)
     ? editor.plotScale
     : null
+  const activeStyle = editor.editorStyle || null
+  const activeStylePreset = editor.editorStylePreset || null
+  const styleChartHeight = getStyleChartHeight(activeStyle)
+  const renderedChartHeight = styleChartHeight
+    ? Math.max(120, styleChartHeight)
+    : editor.chartHeight
+  const exportBoxRef = useRef(null)
+  const printStyleInfo = resolveStyleForPurpose(
+    editor.stylePresets || [],
+    editor.selectedChart?.style_links || {},
+    'print',
+  )
+  const exportStyle = printStyleInfo?.style || activeStyle
+  const exportChartHeight = getStyleChartHeight(exportStyle)
+    ? Math.max(120, getStyleChartHeight(exportStyle))
+    : editor.chartHeight
+  const useExportRenderer = Boolean(
+    printStyleInfo?.preset
+    && String(printStyleInfo.preset.id) !== String(activeStylePreset?.id ?? ''),
+  )
+  const exportStyleOpts = {
+    background: exportStyle?.export?.background || '#ffffff',
+    dpi: Number(exportStyle?.export?.dpi) > 0 ? Number(exportStyle.export.dpi) : 300,
+  }
 
-  const getChartSvg = () => editor.chartBoxRef?.current?.querySelector('svg') || null
+  const getChartSvg = () => (
+    exportBoxRef.current?.querySelector('svg')
+    || editor.chartBoxRef?.current?.querySelector('svg')
+    || null
+  )
   const exportBaseName = () => safeExportFileName(
     editor.selectedChart?.product_external_id || 'graph',
   )
@@ -188,7 +221,7 @@ export default function FanChartEditorPanel({
     }
     setExporting('svg')
     try {
-      await exportChartSvg(svg, `${exportBaseName()}.svg`)
+      await exportChartSvg(svg, `${exportBaseName()}.svg`, exportStyleOpts)
     } catch (e) {
       setExportError(e?.message || 'Не удалось экспортировать SVG')
     } finally {
@@ -204,7 +237,10 @@ export default function FanChartEditorPanel({
     }
     setExporting('pdf')
     try {
-      await exportChartPdfCmyk(svg, exportBaseName(), selectionApi, { dpi: 300 })
+      await exportChartPdfCmyk(svg, exportBaseName(), selectionApi, {
+        dpi: exportStyleOpts.dpi,
+        background: exportStyleOpts.background,
+      })
     } catch (e) {
       setExportError(e?.message || 'Не удалось экспортировать PDF CMYK')
     } finally {
@@ -589,6 +625,65 @@ export default function FanChartEditorPanel({
     }
   }
 
+  const chartRenderProps = {
+    curves: editor.allCurves,
+    editable: editor.mode === 'edit',
+    xDomain: editor.xDomain,
+    yDomain: editor.yDomain,
+    scaleType: editor.scaleType,
+    onChange: editor.handleCurvesChange,
+    activeCurveId: editor.mode === 'edit' ? editor.activeCurveId : null,
+    editTool: editor.mode === 'edit' ? editor.editTool : 'move',
+    onAddPoint: editor.handleAddPoint,
+    onInsertPoint: editor.mode === 'edit' ? editor.handleInsertPoint : null,
+    operatingPoint: editor.operatingPoint,
+    xLabel: editor.selectedChart?.x_label ?? 'Q, тыс.м³/ч',
+    yLabel: editor.selectedChart?.y_label ?? 'Pv, Па',
+    axes: editor.axes,
+    layerSettings: editor.layerSettings,
+    activeLayer: editor.activeLayer,
+    annotations: editor.annotations,
+    annotationsEditable: true,
+    onUpdateAnnotation: (id, patch) => editor.updateAnnotation(id, patch, { record: false }),
+    onCurveLabelMove: editor.updateCurveLabelPosition,
+    layoutRequest,
+    onLayoutApply: editor.applyLabelLayout,
+    onBeforeEdit: editor.recordHistory,
+    onDuplicateCurve: editor.handleDuplicateCurve,
+    onCurveCopied: (copy) => {
+      if (copy?.id != null) setNamingCurveId(copy.id)
+    },
+    onCurveTranslated: editor.handleCurveTranslated,
+    onDeletePoint: editor.handleDeletePoint,
+    snapEnabled,
+    selectedPoint: editor.mode === 'edit' ? editor.selectedPoint : null,
+    onSelectPoint: editor.mode === 'edit' ? editor.handleSelectPoint : null,
+    backgroundImage: editor.mode === 'edit' && editor.traceMode && traceBackgroundUrl
+      ? traceBackgroundUrl
+      : editor.backgroundImage,
+    backgroundCalibration: editor.backgroundCalibration,
+    backgroundVisible: editor.mode === 'edit' && editor.showBackground,
+    backgroundOpacity: editor.backgroundOpacity,
+    traceMode: editor.mode === 'edit' && editor.traceMode,
+    traceShowCurves: editor.traceResultVisible,
+    traceAnchors: editor.traceAnchors,
+    tracePreview: editor.tracePreview,
+    traceBatchAnchors: editor.traceBatchAnchors,
+    traceBatchPreview: editor.traceBatchPreview,
+    onTraceClick: editor.handleTraceClick,
+    ocrItems: cachedOcrItems,
+    ocrPickMode: labelPickMode,
+    onPickOcrText: (text) => {
+      if (editor.activeCurveId != null && text) {
+        editor.handleCurveUpdate(editor.activeCurveId, { label: text })
+      }
+      setLabelPickMode(false)
+    },
+    onPickOcrAt: handlePickOcrAt,
+    chartKey: editor.selectedChart?.id,
+    onPlotScaleChange: editor.handlePlotScaleChange,
+  }
+
   return (
     <>
       {/* Поиск */}
@@ -787,7 +882,7 @@ export default function FanChartEditorPanel({
                     <AxisSettingsPanel
                       key={String(editor.selectedChart?.id ?? 'chart')}
                       chart={editor.selectedChart}
-                      axes={editor.axes}
+                      axes={activeStyle ? applyStyleToAxes(editor.axes, activeStyle) : editor.axes}
                       layerSettings={editor.layerSettings}
                       onApply={handleAxisApply}
                       onApplyAll={handleAxisApplyAll}
@@ -849,6 +944,12 @@ export default function FanChartEditorPanel({
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
                     Слои и кривые
                   </div>
+                  {activeStylePreset && (
+                    <div className="text-[10px] text-amber-700 dark:text-amber-400">
+                      Оформление слоёв берётся из справочника слоёв и перекрывается стилем
+                      «{activeStylePreset.name}». Изменения — в «🧩 Слои» / «🎨 Стили».
+                    </div>
+                  )}
                   <LayersPanel
                     layerSettings={editor.layerSettings}
                     activeLayer={editor.activeLayer}
@@ -1085,76 +1186,74 @@ export default function FanChartEditorPanel({
                     >
                       ⚙ Оси
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowStyleEditor(true)}
+                      className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
+                        text-gray-500 dark:text-gray-400 hover:border-blue-400 transition-colors"
+                      title="Пресеты оформления (оси, сетка, шрифты, слои, выноски)"
+                    >
+                      🎨 Стили{activeStylePreset ? `: ${activeStylePreset.name}` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowLayerEditor(true)}
+                      className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700
+                        text-gray-500 dark:text-gray-400 hover:border-blue-400 transition-colors"
+                      title="Справочник слоёв: создание, настройка, пресеты слоёв"
+                    >
+                      🧩 Слои
+                    </button>
                   </div>
                 </div>
               </div>
 
               <div ref={editor.chartBoxRef}
                 className="min-h-0 overflow-auto"
-                style={{ height: editor.chartHeight + 18, minHeight: 418 }}>
+                style={{
+                  height: renderedChartHeight + 18,
+                  minHeight: styleChartHeight ? 140 : 418,
+                }}>
                 <FanChartEditor
+                  {...chartRenderProps}
                   width={editor.chartWidth}
-                  height={editor.chartHeight}
-                  curves={editor.allCurves}
-                  editable={editor.mode === 'edit'}
-                  xDomain={editor.xDomain}
-                  yDomain={editor.yDomain}
-                  scaleType={editor.scaleType}
-                  onChange={editor.handleCurvesChange}
-                  activeCurveId={editor.mode === 'edit' ? editor.activeCurveId : null}
-                  editTool={editor.mode === 'edit' ? editor.editTool : 'move'}
-                  onAddPoint={editor.handleAddPoint}
-                  onInsertPoint={editor.mode === 'edit' ? editor.handleInsertPoint : null}
-                  operatingPoint={editor.operatingPoint}
-                  xLabel={editor.selectedChart?.x_label ?? 'Q, тыс.м³/ч'}
-                  yLabel={editor.selectedChart?.y_label ?? 'Pv, Па'}
-                  axes={editor.axes}
-                  layerSettings={editor.layerSettings}
-                  activeLayer={editor.activeLayer}
-                  annotations={editor.annotations}
-                  annotationsEditable
-                  onUpdateAnnotation={(id, patch) => editor.updateAnnotation(id, patch, { record: false })}
-                  onCurveLabelMove={editor.updateCurveLabelPosition}
-                  layoutRequest={layoutRequest}
-                  onLayoutApply={editor.applyLabelLayout}
-                  onBeforeEdit={editor.recordHistory}
-                  onDuplicateCurve={editor.handleDuplicateCurve}
-                  onCurveCopied={(copy) => {
-                    if (copy?.id != null) setNamingCurveId(copy.id)
-                  }}
-                  onCurveTranslated={editor.handleCurveTranslated}
-                  onDeletePoint={editor.handleDeletePoint}
-                  snapEnabled={snapEnabled}
-                  selectedPoint={editor.mode === 'edit' ? editor.selectedPoint : null}
-                  onSelectPoint={editor.mode === 'edit' ? editor.handleSelectPoint : null}
-                  backgroundImage={
-                    editor.mode === 'edit' && editor.traceMode && traceBackgroundUrl
-                      ? traceBackgroundUrl
-                      : editor.backgroundImage
-                  }
-                  backgroundCalibration={editor.backgroundCalibration}
-                  backgroundVisible={editor.mode === 'edit' && editor.showBackground}
-                  backgroundOpacity={editor.backgroundOpacity}
-                  traceMode={editor.mode === 'edit' && editor.traceMode}
-                  traceShowCurves={editor.traceResultVisible}
-                  traceAnchors={editor.traceAnchors}
-                  tracePreview={editor.tracePreview}
-                  traceBatchAnchors={editor.traceBatchAnchors}
-                  traceBatchPreview={editor.traceBatchPreview}
-                  onTraceClick={editor.handleTraceClick}
-                  ocrItems={cachedOcrItems}
-                  ocrPickMode={labelPickMode}
-                  onPickOcrText={(text) => {
-                    if (editor.activeCurveId != null && text) {
-                      editor.handleCurveUpdate(editor.activeCurveId, { label: text })
-                    }
-                    setLabelPickMode(false)
-                  }}
-                  onPickOcrAt={handlePickOcrAt}
-                  chartKey={editor.selectedChart?.id}
-                  onPlotScaleChange={editor.handlePlotScaleChange}
+                  height={renderedChartHeight}
+                  chartStyle={activeStyle}
                 />
               </div>
+
+              {useExportRenderer && (
+                <div
+                  ref={exportBoxRef}
+                  aria-hidden="true"
+                  style={{
+                    position: 'fixed',
+                    left: -100000,
+                    top: 0,
+                    visibility: 'hidden',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <FanChartEditor
+                    {...chartRenderProps}
+                    width={editor.chartWidth}
+                    height={exportChartHeight}
+                    chartStyle={exportStyle}
+                    editable={false}
+                    annotationsEditable={false}
+                    activeCurveId={null}
+                    selectedPoint={null}
+                    snapEnabled={false}
+                    backgroundVisible={false}
+                    traceMode={false}
+                    traceShowCurves={false}
+                    ocrPickMode={false}
+                    layoutRequest={null}
+                    onPlotScaleChange={undefined}
+                    chartKey={`${editor.selectedChart?.id ?? 'chart'}-print`}
+                  />
+                </div>
+              )}
 
               {showLayoutAllConfirm && (
                 <ConfirmModal
@@ -1238,6 +1337,20 @@ export default function FanChartEditorPanel({
             : `Удалить график «${editor.selectedChart.product_external_id || 'без названия'}»? Кривые, точки, подложка, выноски и привязанные фильтры будут удалены без возможности восстановления.`}
           onConfirm={handleConfirmDeleteChart}
           onCancel={() => setShowDeleteConfirm(false)}
+        />
+      )}
+      {showStyleEditor && (
+        <ChartStyleEditorModal
+          editor={editor}
+          canWrite={canWrite}
+          onClose={() => setShowStyleEditor(false)}
+        />
+      )}
+      {showLayerEditor && (
+        <LayerEditorModal
+          editor={editor}
+          canWrite={canWrite}
+          onClose={() => setShowLayerEditor(false)}
         />
       )}
       {showDuplicate && editor.selectedChart && (

@@ -1,13 +1,16 @@
 /* eslint-disable react/prop-types */
 import { useEffect, useState } from 'react'
-import { CURVE_TYPE_LABELS } from '../common/FanChartEditor'
 import Modal from '../common/Modal'
 import Field from './Field'
 import { ensureCurveLabel, getCurveLabelPlaceholder, getLayerPrefix } from '../../pages/fanchart/chartConfig'
+import { getLayerLabel, getLayerOrder } from '../../pages/fanchart/layerRegistry'
 import { parseLocaleNumber } from '../../utils/localeNumber'
 
 export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRESSURE' }) {
-  const initialType = CURVE_TYPE_LABELS[defaultCurveType] ? defaultCurveType : 'PRESSURE'
+  const layerOrder = getLayerOrder()
+  const initialType = layerOrder.includes(defaultCurveType)
+    ? defaultCurveType
+    : (layerOrder[0] || 'PRESSURE')
   const [form, setForm] = useState({
     curve_type: initialType,
     label: getLayerPrefix(initialType),
@@ -79,8 +82,8 @@ export default function AddCurveModal({ onAdd, onClose, defaultCurveType = 'PRES
                        bg-white dark:bg-neutral-800 text-gray-900 dark:text-white
                        px-3 py-2 focus:outline-none focus:border-blue-500"
           >
-            {Object.entries(CURVE_TYPE_LABELS).map(([val, label]) => (
-              <option key={val} value={val}>{label}</option>
+            {getLayerOrder().map(code => (
+              <option key={code} value={code}>{getLayerLabel(code, code)}</option>
             ))}
           </select>
         </div>

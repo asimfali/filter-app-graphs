@@ -14,7 +14,7 @@ import {
 
 function AnnotationItem({
   annotation, curves, axes, scales, editable, locked, onUpdate, onBeforeEdit, measureText,
-  lineWidth = 0.75, plotWidth = null, plotHeight = null, zoomed = false,
+  lineWidth = 0.75, plotWidth = null, plotHeight = null, zoomed = false, styleConfig = null,
 }) {
   const dragRef = useRef(null)
   const annotationRef = useRef(annotation)
@@ -42,10 +42,13 @@ function AnnotationItem({
     return null
   }
 
-  const color = annotation.color || anchorInfo.curve?.color || '#111827'
-  const fontSize = annotation.font_size || 11
+  const color = styleConfig?.color || annotation.color || anchorInfo.curve?.color || '#111827'
+  const fontSize = styleConfig?.fontSize || annotation.font_size || 11
   const text = annotation.text || ''
-  const showLeader = annotation.show_leader !== false
+  const showLeader = styleConfig
+    ? (styleConfig.showLeader && annotation.show_leader !== false)
+    : annotation.show_leader !== false
+  const effectiveLineWidth = styleConfig?.lineWidth ?? lineWidth
   const geometry = computeLabelGeometry({
     text,
     fontSize,
@@ -185,7 +188,12 @@ function AnnotationItem({
         showLeader={showLeader}
         geometry={geometry}
         measureText={measureText}
-        lineWidth={lineWidth}
+        lineWidth={effectiveLineWidth}
+        fontFamily={styleConfig?.fontFamily || ''}
+        backingFill={styleConfig?.labelBackground || 'white'}
+        backingOpacity={styleConfig?.labelBackgroundOpacity ?? 0.95}
+        showLeaderPoint={Boolean(styleConfig?.showLeaderPoint)}
+        leaderPoint={styleConfig?.leaderPoint || null}
       />
       {/* Прозрачная область захвата для перетаскивания выноски */}
       {editable && !locked && (
@@ -241,8 +249,10 @@ export default function AnnotationsLayer({
   plotWidth = null,
   plotHeight = null,
   zoomed = false,
+  styleConfig = null,
 }) {
   if (!annotations?.length || !onUpdate) return null
+  if (styleConfig && styleConfig.showAnnotations === false) return null
   return (
     <g className="fan-chart-annotations">
       {annotations.filter(a => !isCurveLabelPlacement(a)).map(annotation => {
@@ -267,6 +277,7 @@ export default function AnnotationsLayer({
             plotWidth={plotWidth}
             plotHeight={plotHeight}
             zoomed={zoomed}
+            styleConfig={styleConfig}
           />
         )
       })}

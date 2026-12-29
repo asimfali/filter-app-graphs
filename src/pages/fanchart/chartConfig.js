@@ -3,6 +3,12 @@
 // должны открываться как раньше — через значения по умолчанию.
 
 import { createDerivedTransform } from './axisTransform'
+import {
+  defaultLayerSettingsFromRegistry,
+  getLayerDefinition,
+  getLayerOrder,
+  isRuntimeLayersLoaded,
+} from './layerRegistry'
 
 export const CURVE_TYPE_ORDER = ['PRESSURE', 'EFFICIENCY', 'POWER', 'TIP_SPEED', 'NETWORK']
 
@@ -102,6 +108,23 @@ export const DEFAULT_AXIS_GRID_STYLE = {
   axis_arrow_width: 7,
   axis_label_font_size: 12,
   axis_tick_font_size: 10,
+  axis_show_arrows: true,
+  axis_tick_size: 4,
+  axis_tick_width: 1,
+  axis_color: '',
+  axis_label_color: '',
+  axis_tick_color: '',
+  grid_major_color: '#d1d5db',
+  grid_minor_color: '#e5e7eb',
+  grid_opacity: 1,
+  grid_major_line_type: 'dashed',
+  grid_minor_line_type: 'dashed',
+  font_family: '',
+  axis_label_distance: null,
+  axis_sublabel_distance: null,
+  hide_ticks_under_axis_label: false,
+  hide_ticks_under_axis_sublabel: false,
+  axis_label_overrides: {},
 }
 
 function normalizeAxisGridStyle(raw) {
@@ -110,15 +133,23 @@ function normalizeAxisGridStyle(raw) {
     const n = Number(value)
     return Number.isFinite(n) && n > 0 ? Math.max(min, Math.min(max, n)) : fallback
   }
+  const clampRange = (value, fallback, min, max) => {
+    const n = Number(value)
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback
+  }
+  const pickString = (value, fallback) => (typeof value === 'string' ? value : fallback)
+  const pickLineType = (value, fallback) => (
+    LAYER_LINE_TYPES.includes(value) ? value : fallback
+  )
   return {
     axis_line_width: clampValue(src.axis_line_width, DEFAULT_AXIS_GRID_STYLE.axis_line_width),
     grid_major_width: clampValue(src.grid_major_width, DEFAULT_AXIS_GRID_STYLE.grid_major_width),
     grid_minor_width: clampValue(src.grid_minor_width, DEFAULT_AXIS_GRID_STYLE.grid_minor_width),
-    axis_arrow_length: clampValue(
-      src.axis_arrow_length, DEFAULT_AXIS_GRID_STYLE.axis_arrow_length, 2, 40,
+    axis_arrow_length: clampRange(
+      src.axis_arrow_length, DEFAULT_AXIS_GRID_STYLE.axis_arrow_length, 0, 40,
     ),
-    axis_arrow_width: clampValue(
-      src.axis_arrow_width, DEFAULT_AXIS_GRID_STYLE.axis_arrow_width, 2, 40,
+    axis_arrow_width: clampRange(
+      src.axis_arrow_width, DEFAULT_AXIS_GRID_STYLE.axis_arrow_width, 0, 40,
     ),
     axis_label_font_size: clampValue(
       src.axis_label_font_size, DEFAULT_AXIS_GRID_STYLE.axis_label_font_size, 5, 72,
@@ -126,7 +157,77 @@ function normalizeAxisGridStyle(raw) {
     axis_tick_font_size: clampValue(
       src.axis_tick_font_size, DEFAULT_AXIS_GRID_STYLE.axis_tick_font_size, 5, 72,
     ),
+    axis_show_arrows: typeof src.axis_show_arrows === 'boolean'
+      ? src.axis_show_arrows
+      : DEFAULT_AXIS_GRID_STYLE.axis_show_arrows,
+    axis_tick_size: clampRange(
+      src.axis_tick_size, DEFAULT_AXIS_GRID_STYLE.axis_tick_size, 0, 40,
+    ),
+    axis_tick_width: clampValue(
+      src.axis_tick_width, DEFAULT_AXIS_GRID_STYLE.axis_tick_width, 0.1, 12,
+    ),
+    axis_color: pickString(src.axis_color, DEFAULT_AXIS_GRID_STYLE.axis_color),
+    axis_label_color: pickString(src.axis_label_color, DEFAULT_AXIS_GRID_STYLE.axis_label_color),
+    axis_tick_color: pickString(src.axis_tick_color, DEFAULT_AXIS_GRID_STYLE.axis_tick_color),
+    grid_major_color: pickString(src.grid_major_color, DEFAULT_AXIS_GRID_STYLE.grid_major_color)
+      || DEFAULT_AXIS_GRID_STYLE.grid_major_color,
+    grid_minor_color: pickString(src.grid_minor_color, DEFAULT_AXIS_GRID_STYLE.grid_minor_color)
+      || DEFAULT_AXIS_GRID_STYLE.grid_minor_color,
+    grid_opacity: clampRange(src.grid_opacity, DEFAULT_AXIS_GRID_STYLE.grid_opacity, 0, 1),
+    grid_major_line_type: pickLineType(
+      src.grid_major_line_type, DEFAULT_AXIS_GRID_STYLE.grid_major_line_type,
+    ),
+    grid_minor_line_type: pickLineType(
+      src.grid_minor_line_type, DEFAULT_AXIS_GRID_STYLE.grid_minor_line_type,
+    ),
+    font_family: pickString(src.font_family, DEFAULT_AXIS_GRID_STYLE.font_family),
+    axis_label_distance: normalizeOptionalDistance(
+      src.axis_label_distance, DEFAULT_AXIS_GRID_STYLE.axis_label_distance,
+    ),
+    axis_sublabel_distance: normalizeOptionalDistance(
+      src.axis_sublabel_distance, DEFAULT_AXIS_GRID_STYLE.axis_sublabel_distance,
+    ),
+    hide_ticks_under_axis_label: typeof src.hide_ticks_under_axis_label === 'boolean'
+      ? src.hide_ticks_under_axis_label
+      : DEFAULT_AXIS_GRID_STYLE.hide_ticks_under_axis_label,
+    hide_ticks_under_axis_sublabel: typeof src.hide_ticks_under_axis_sublabel === 'boolean'
+      ? src.hide_ticks_under_axis_sublabel
+      : DEFAULT_AXIS_GRID_STYLE.hide_ticks_under_axis_sublabel,
+    axis_label_overrides: normalizeAxisLabelOverrides(src.axis_label_overrides),
   }
+}
+
+function normalizeOptionalDistance(value, fallback = null) {
+  if (value === null || value === undefined || value === '') return fallback
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(0, Math.min(500, n))
+}
+
+function normalizeAxisLabelOverrides(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out = {}
+  for (const [axisId, value] of Object.entries(raw)) {
+    if (typeof axisId !== 'string' || !axisId) continue
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    const entry = {}
+    if (value.label_distance !== undefined && value.label_distance !== null && value.label_distance !== '') {
+      const d = normalizeOptionalDistance(value.label_distance, null)
+      if (d != null) entry.label_distance = d
+    }
+    if (value.sublabel_distance !== undefined && value.sublabel_distance !== null && value.sublabel_distance !== '') {
+      const d = normalizeOptionalDistance(value.sublabel_distance, null)
+      if (d != null) entry.sublabel_distance = d
+    }
+    if (typeof value.hide_ticks_under_label === 'boolean') {
+      entry.hide_ticks_under_label = value.hide_ticks_under_label
+    }
+    if (typeof value.hide_ticks_under_sublabel === 'boolean') {
+      entry.hide_ticks_under_sublabel = value.hide_ticks_under_sublabel
+    }
+    if (Object.keys(entry).length) out[axisId] = entry
+  }
+  return out
 }
 
 export const DEFAULT_LAYER_PLACEHOLDERS = {
@@ -140,36 +241,46 @@ export const DEFAULT_LAYER_PLACEHOLDERS = {
 export function getLayerPrefix(curveType, layerSettings = null) {
   const configured = layerSettings?.layers?.[curveType]?.prefix
   if (typeof configured === 'string') return configured
+  const def = getLayerDefinition(curveType)
+  if (def) return def.prefix ?? ''
   return DEFAULT_LAYER_PREFIXES[curveType] ?? ''
 }
 
 export function getLayerSuffix(curveType, layerSettings = null) {
   const configured = layerSettings?.layers?.[curveType]?.suffix
   if (typeof configured === 'string') return configured.trim()
+  const def = getLayerDefinition(curveType)
+  if (def) return (def.suffix ?? '').trim()
   return DEFAULT_LAYER_SUFFIXES[curveType] ?? ''
 }
 
 export function getLayerLineWidth(curveType, layerSettings = null) {
   const configured = Number(layerSettings?.layers?.[curveType]?.line_width)
   if (Number.isFinite(configured) && configured > 0) {
-    return Math.max(0.5, Math.min(12, configured))
+    return Math.max(0.2, Math.min(24, configured))
   }
+  const def = getLayerDefinition(curveType)
+  if (def) return Math.max(0.2, Math.min(24, def.line_width))
   return DEFAULT_LAYER_LINE_WIDTHS[curveType] ?? 2
 }
 
 export function getLayerLabelFontSize(curveType, layerSettings = null) {
   const configured = Number(layerSettings?.layers?.[curveType]?.label_font_size)
   if (Number.isFinite(configured) && configured > 0) {
-    return Math.max(6, Math.min(48, configured))
+    return Math.max(5, Math.min(72, configured))
   }
+  const def = getLayerDefinition(curveType)
+  if (def) return Math.max(5, Math.min(72, def.label_font_size))
   return DEFAULT_LAYER_LABEL_FONT_SIZES[curveType] ?? 10
 }
 
 export function getLayerLabelLineWidth(curveType, layerSettings = null) {
   const configured = Number(layerSettings?.layers?.[curveType]?.label_line_width)
   if (Number.isFinite(configured) && configured > 0) {
-    return Math.max(0.2, Math.min(6, configured))
+    return Math.max(0.1, Math.min(6, configured))
   }
+  const def = getLayerDefinition(curveType)
+  if (def) return Math.max(0.1, Math.min(12, def.label_line_width))
   return DEFAULT_LAYER_LABEL_LINE_WIDTHS[curveType] ?? 0.75
 }
 
@@ -179,9 +290,10 @@ export function normalizeLineType(value) {
 
 export function getLayerLineType(curveType, layerSettings = null) {
   const configured = layerSettings?.layers?.[curveType]?.line_type
-  return LAYER_LINE_TYPES.includes(configured)
-    ? configured
-    : (DEFAULT_LAYER_LINE_TYPES[curveType] ?? 'solid')
+  if (LAYER_LINE_TYPES.includes(configured)) return configured
+  const def = getLayerDefinition(curveType)
+  if (def && LAYER_LINE_TYPES.includes(def.line_type)) return def.line_type
+  return DEFAULT_LAYER_LINE_TYPES[curveType] ?? 'solid'
 }
 
 export function getLineTypeDasharray(lineType) {
@@ -189,7 +301,13 @@ export function getLineTypeDasharray(lineType) {
 }
 
 export function getCurveLabelPlaceholder(curveType) {
-  return DEFAULT_LAYER_PLACEHOLDERS[curveType] ?? 'Метка кривой'
+  const def = getLayerDefinition(curveType)
+  if (!def) return DEFAULT_LAYER_PLACEHOLDERS[curveType] ?? 'Метка кривой'
+  if (DEFAULT_LAYER_PLACEHOLDERS[curveType]) return DEFAULT_LAYER_PLACEHOLDERS[curveType]
+  const prefix = def.prefix || ''
+  const suffix = def.suffix || ''
+  if (!prefix && !suffix) return 'Метка кривой'
+  return `${prefix}значение${suffix ? ` ${suffix}` : ''}`
 }
 
 export function ensureCurvePrefix(label, curveType, layerSettings = null) {
@@ -254,58 +372,84 @@ function normalizeScaleType(value, fallback = 'log') {
   return VALID_SCALES.includes(value) ? value : fallback
 }
 
-export function defaultLayerSettings() {
-  return {
-    order: [...CURVE_TYPE_ORDER],
-    layers: Object.fromEntries(CURVE_TYPE_ORDER.map(type => [type, {
+function layerFallbackShape(type) {
+  const def = getLayerDefinition(type)
+  if (def) {
+    return {
       visible: true,
       locked: false,
-      opacity: 1,
-      color: DEFAULT_LAYER_COLORS[type],
-      prefix: DEFAULT_LAYER_PREFIXES[type],
-      suffix: DEFAULT_LAYER_SUFFIXES[type],
-      line_width: DEFAULT_LAYER_LINE_WIDTHS[type],
-      line_type: DEFAULT_LAYER_LINE_TYPES[type],
-      label_font_size: DEFAULT_LAYER_LABEL_FONT_SIZES[type],
-      label_line_width: DEFAULT_LAYER_LABEL_LINE_WIDTHS[type],
-    }])),
+      opacity: def.opacity,
+      color: def.color,
+      prefix: def.prefix,
+      suffix: def.suffix,
+      line_width: def.line_width,
+      line_type: def.line_type,
+      label_font_size: def.label_font_size,
+      label_line_width: def.label_line_width,
+    }
+  }
+  return {
+    visible: true,
+    locked: false,
+    opacity: 1,
+    color: DEFAULT_LAYER_COLORS[type] ?? '#374151',
+    prefix: DEFAULT_LAYER_PREFIXES[type] ?? '',
+    suffix: DEFAULT_LAYER_SUFFIXES[type] ?? '',
+    line_width: DEFAULT_LAYER_LINE_WIDTHS[type] ?? 2,
+    line_type: DEFAULT_LAYER_LINE_TYPES[type] ?? 'solid',
+    label_font_size: DEFAULT_LAYER_LABEL_FONT_SIZES[type] ?? 10,
+    label_line_width: DEFAULT_LAYER_LABEL_LINE_WIDTHS[type] ?? 0.75,
   }
 }
 
+export function defaultLayerSettings() {
+  return defaultLayerSettingsFromRegistry()
+}
+
 export function normalizeLayerSettings(raw) {
-  const base = defaultLayerSettings()
-  if (!raw || typeof raw !== 'object') return base
-
-  const order = Array.isArray(raw.order)
-    ? [...raw.order.filter(t => CURVE_TYPE_ORDER.includes(t)), ...CURVE_TYPE_ORDER.filter(t => !raw.order.includes(t))]
-    : base.order
-
-  const layers = { ...base.layers }
-  if (raw.layers && typeof raw.layers === 'object') {
-    for (const type of CURVE_TYPE_ORDER) {
-      const src = raw.layers[type]
-      if (!src || typeof src !== 'object') continue
-      layers[type] = {
-        ...layers[type],
-        visible: src.visible !== false,
-        locked: src.locked === true,
-        opacity: Number.isFinite(Number(src.opacity)) ? Math.max(0, Math.min(1, Number(src.opacity))) : 1,
-        color: typeof src.color === 'string' && src.color ? src.color : layers[type].color,
-        prefix: typeof src.prefix === 'string' ? src.prefix : layers[type].prefix,
-        suffix: typeof src.suffix === 'string' ? src.suffix : layers[type].suffix,
-        line_width: Number.isFinite(Number(src.line_width)) && Number(src.line_width) > 0
-          ? Math.max(0.5, Math.min(12, Number(src.line_width)))
-          : layers[type].line_width,
-        line_type: LAYER_LINE_TYPES.includes(src.line_type)
-          ? src.line_type
-          : layers[type].line_type,
-        label_font_size: Number.isFinite(Number(src.label_font_size)) && Number(src.label_font_size) > 0
-          ? Math.max(6, Math.min(48, Number(src.label_font_size)))
-          : layers[type].label_font_size,
-        label_line_width: Number.isFinite(Number(src.label_line_width)) && Number(src.label_line_width) > 0
-          ? Math.max(0.2, Math.min(6, Number(src.label_line_width)))
-          : layers[type].label_line_width,
-      }
+  if (!raw || typeof raw !== 'object') return defaultLayerSettings()
+  const rawLayers = raw.layers && typeof raw.layers === 'object' ? raw.layers : {}
+  const rawOrder = Array.isArray(raw.order)
+    ? raw.order.filter(t => typeof t === 'string' && t)
+    : []
+  const registryOrder = getLayerOrder()
+  const loaded = isRuntimeLayersLoaded()
+  const order = loaded
+    ? [...new Set([
+      ...rawOrder.filter(t => registryOrder.includes(t)),
+      ...registryOrder.filter(t => !rawOrder.includes(t)),
+    ])]
+    : [...new Set([
+      ...rawOrder,
+      ...registryOrder.filter(t => !rawOrder.includes(t)),
+      ...Object.keys(rawLayers).filter(t => !rawOrder.includes(t) && !registryOrder.includes(t)),
+    ])]
+  const layers = {}
+  for (const type of order) {
+    const base = layerFallbackShape(type)
+    const src = rawLayers[type] && typeof rawLayers[type] === 'object' ? rawLayers[type] : {}
+    layers[type] = {
+      ...base,
+      visible: src.visible !== false,
+      locked: src.locked === true,
+      opacity: Number.isFinite(Number(src.opacity))
+        ? Math.max(0, Math.min(1, Number(src.opacity)))
+        : base.opacity,
+      color: typeof src.color === 'string' && src.color ? src.color : base.color,
+      prefix: typeof src.prefix === 'string' ? src.prefix : base.prefix,
+      suffix: typeof src.suffix === 'string' ? src.suffix : base.suffix,
+      line_width: Number.isFinite(Number(src.line_width)) && Number(src.line_width) > 0
+        ? Math.max(0.2, Math.min(24, Number(src.line_width)))
+        : base.line_width,
+      line_type: LAYER_LINE_TYPES.includes(src.line_type)
+        ? src.line_type
+        : base.line_type,
+      label_font_size: Number.isFinite(Number(src.label_font_size)) && Number(src.label_font_size) > 0
+        ? Math.max(5, Math.min(72, Number(src.label_font_size)))
+        : base.label_font_size,
+      label_line_width: Number.isFinite(Number(src.label_line_width)) && Number(src.label_line_width) > 0
+        ? Math.max(0.1, Math.min(6, Number(src.label_line_width)))
+        : base.label_line_width,
     }
   }
   return { order, layers }
@@ -339,7 +483,9 @@ export function defaultPrimaryAxes({
         scale_type: sy, min: yMin, max: yMax, show_ticks: true, temperature: null,
       },
     ],
-    layer_axes: Object.fromEntries(CURVE_TYPE_ORDER.map(type => [type, { x_axis: 'x', y_axis: 'y' }])),
+    layer_axes: Object.fromEntries(
+      getLayerOrder().map(type => [type, { x_axis: 'x', y_axis: 'y' }]),
+    ),
     style: { ...DEFAULT_AXIS_GRID_STYLE },
   }
 }
@@ -507,8 +653,11 @@ export function normalizeAxes(raw, fallback = {}) {
   const xIds = items.filter(a => X_ORIENTATIONS.includes(a.orientation) && !a.derived).map(a => a.id)
   const yIds = items.filter(a => Y_ORIENTATIONS.includes(a.orientation) && !a.derived).map(a => a.id)
   const layerAxesRaw = raw.layer_axes && typeof raw.layer_axes === 'object' ? raw.layer_axes : {}
+  const layerCodes = isRuntimeLayersLoaded()
+    ? getLayerOrder()
+    : [...new Set([...getLayerOrder(), ...Object.keys(layerAxesRaw)])]
   const layer_axes = {}
-  for (const type of CURVE_TYPE_ORDER) {
+  for (const type of layerCodes) {
     const src = layerAxesRaw[type] && typeof layerAxesRaw[type] === 'object' ? layerAxesRaw[type] : {}
     layer_axes[type] = {
       x_axis: xIds.includes(src.x_axis) ? src.x_axis : primaryX,
@@ -894,17 +1043,10 @@ export function formatCurveLabel(curve) {
   if (curve.label) return curve.label
   if (curve.param_value != null) {
     const value = String(curve.param_value).replace('.', ',')
-    if (curve.curve_type === 'PRESSURE') {
-      return `n=${value} ${curve.param_unit || 'об/мин'}`
-    }
-    if (curve.curve_type === 'EFFICIENCY') {
-      return `η=${value}`
-    }
-    if (curve.curve_type === 'POWER') {
-      return `Nу=${value} ${curve.param_unit || 'кВт'}`
-    }
-    if (curve.curve_type === 'TIP_SPEED') {
-      return `u=${value} ${curve.param_unit || 'м/с'}`
+    const def = getLayerDefinition(curve.curve_type)
+    if (def && (def.prefix || def.suffix)) {
+      const unit = curve.param_unit || def.suffix || ''
+      return `${def.prefix || ''}${value}${unit ? ` ${unit}` : ''}`
     }
   }
   return curve.curve_type || 'Подпись'

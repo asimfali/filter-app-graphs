@@ -17,7 +17,7 @@ function blobToDataUrl(blob) {
   })
 }
 
-export function prepareSvgClone(svgEl) {
+export function prepareSvgClone(svgEl, options = {}) {
   const clone = svgEl.cloneNode(true)
   const width = Number(svgEl.getAttribute('width')) || 800
   const height = Number(svgEl.getAttribute('height')) || 600
@@ -38,13 +38,13 @@ export function prepareSvgClone(svgEl) {
     if (value != null) el.setAttribute('opacity', value)
   })
 
-  // Белый фон для печати/просмотра отдельного SVG.
+  // Фон для печати/просмотра отдельного SVG (по умолчанию белый).
   const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
   bg.setAttribute('x', '0')
   bg.setAttribute('y', '0')
   bg.setAttribute('width', String(width))
   bg.setAttribute('height', String(height))
-  bg.setAttribute('fill', '#ffffff')
+  bg.setAttribute('fill', options.background || '#ffffff')
   clone.insertBefore(bg, clone.firstChild)
   return { clone, width, height }
 }
@@ -77,8 +77,8 @@ async function buildFontStyle() {
   }
 }
 
-export async function buildExportSvg(svgEl) {
-  const { clone } = prepareSvgClone(svgEl)
+export async function buildExportSvg(svgEl, options = {}) {
+  const { clone } = prepareSvgClone(svgEl, options)
   await embedSvgImages(clone)
   const styleText = await buildFontStyle()
   if (styleText) {
@@ -101,8 +101,8 @@ export function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export async function exportChartSvg(svgEl, filename = 'graph.svg') {
-  const svgText = await buildExportSvg(svgEl)
+export async function exportChartSvg(svgEl, filename = 'graph.svg', options = {}) {
+  const svgText = await buildExportSvg(svgEl, options)
   const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' })
   downloadBlob(blob, filename.endsWith('.svg') ? filename : `${filename}.svg`)
   return blob
@@ -117,7 +117,7 @@ function loadImageFromUrl(url) {
   })
 }
 
-export async function rasterizeSvgToPng(svgText, { width = 2480, dpi = 300 } = {}) {
+export async function rasterizeSvgToPng(svgText, { width = 2480, dpi = 300, background = '#ffffff' } = {}) {
   const svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' })
   const url = URL.createObjectURL(svgBlob)
   try {
@@ -130,7 +130,7 @@ export async function rasterizeSvgToPng(svgText, { width = 2480, dpi = 300 } = {
     canvas.height = Math.max(1, Math.round(naturalH * scale))
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('Canvas недоступен')
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = background || '#ffffff'
     ctx.fillRect(0, 0, canvas.width, canvas.height)
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
     const pngBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
@@ -141,9 +141,14 @@ export async function rasterizeSvgToPng(svgText, { width = 2480, dpi = 300 } = {
   }
 }
 
-export async function exportChartPdfCmyk(svgEl, baseName, api, { width = 2480, dpi = 300 } = {}) {
-  const svgText = await buildExportSvg(svgEl)
-  const { blob } = await rasterizeSvgToPng(svgText, { width, dpi })
+export async function exportChartPdfCmyk(
+  svgEl,
+  baseName,
+  api,
+  { width = 2480, dpi = 300, background = '#ffffff' } = {},
+) {
+  const svgText = await buildExportSvg(svgEl, { background })
+  const { blob } = await rasterizeSvgToPng(svgText, { width, dpi, background })
   const filename = safeExportFileName(baseName, 'graph')
   const res = await api.fanChartExportPdfCmyk(blob, { dpi, filename })
   if (!res?.ok || !res.blob) {
