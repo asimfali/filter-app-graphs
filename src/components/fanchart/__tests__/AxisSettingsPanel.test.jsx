@@ -79,6 +79,35 @@ describe('AxisSettingsPanel — «Применить ко всем»', () => {
     })
   })
 
+  it('«Применить ко всем» передаёт дополнительные оси и формулы пересчёта', () => {
+    const onApplyAll = vi.fn()
+    const axesWithDerived = normalizeAxes({
+      primary_x: 'x', primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', scale_type: 'linear', min: 0, max: 10, temperature: 20 },
+        { id: 'y', orientation: 'left', scale_type: 'log', min: 60, max: 1000, temperature: 20 },
+        {
+          id: 'y2', orientation: 'right', label: 'Доп. ось Y', position: 1,
+          scale_type: 'log', min: 60, max: 1000,
+          derived: { base_axis: 'y', formula: 'x * 2' },
+        },
+      ],
+    })
+    const { getByText } = render(
+      <AxisSettingsPanel
+        chart={chart} axes={axesWithDerived} layerSettings={null}
+        onApply={vi.fn()} onApplyAll={onApplyAll}
+      />,
+    )
+    fireEvent.click(getByText('Применить ко всем'))
+    fireEvent.click(getByText('Подтвердить'))
+    expect(onApplyAll).toHaveBeenCalledTimes(1)
+    const sourceAxes = onApplyAll.mock.calls[0][0].sourceAxes
+    expect(sourceAxes.items.map(a => a.id)).toEqual(['x', 'y', 'y2'])
+    const derived = sourceAxes.items.find(a => a.id === 'y2')
+    expect(derived.derived).toEqual({ base_axis: 'y', formula: 'x * 2' })
+  })
+
   it('показывает текущее соотношение X:Y и меняет масштаб X по полю', () => {
     const onApply = vi.fn()
     const scaledAxes = normalizeAxes({

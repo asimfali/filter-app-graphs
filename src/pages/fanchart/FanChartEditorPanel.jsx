@@ -24,6 +24,7 @@ import { selectionApi } from '../../api/selection'
 import { axisScaleSpan, getPrimaryAxes } from './chartMath'
 import { normalizeAxes, normalizeLayerSettings, normalizeLineType, ensureCurveLabel, getCurveLabelPlaceholder, isCurveLabelPlacement } from './chartConfig'
 import { applyStyleToAxes, getStyleChartHeight, resolveStyleForPurpose } from './stylePresets'
+import { mergeAxesStructure } from './axisStructure'
 import { filterChipLabel, normalizeChartFilters } from './filterTags'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
 import {
@@ -474,6 +475,7 @@ export default function FanChartEditorPanel({
     const selectedId = editor.selectedChart?.id
     const isSameChart = (chart) => selectedId != null && String(chart.id) === String(selectedId)
     const axesStyle = updates.axesStyle ?? updates.axes?.style ?? null
+    const sourceAxes = updates.sourceAxes ?? null
     const sourceLayerSettings = updates.layerSettings ?? editor.layerSettings ?? null
     const sourceLayers = sourceLayerSettings?.layers ?? {}
     const annotationStyles = collectAnnotationStyleByLayer(editor.annotations, editor.chartData)
@@ -545,7 +547,7 @@ export default function FanChartEditorPanel({
     const saveStyleForChart = async (chart) => {
       try {
         if (isSameChart(chart)) {
-          const currentAxes = normalizeAxes(editor.axes, {
+          const currentAxes = normalizeAxes(sourceAxes || editor.axes, {
             xDomain: editor.xDomain,
             yDomain: editor.yDomain,
             scaleType: editor.scaleType,
@@ -573,7 +575,7 @@ export default function FanChartEditorPanel({
         const detail = detailRes.data
         const xRatio = (detail.display_factor_x ?? 1.0) / (detail.x_scale_factor ?? 1.0)
         const yRatio = (detail.display_factor_y ?? 1.0) / (detail.y_scale_factor ?? 1.0)
-        const baseAxes = normalizeAxes(detail.axes, {
+        const detailFallback = {
           xDomain: detail.xDomain ?? [
             (detail.x_min ?? 0.3) * xRatio,
             (detail.x_max ?? 2) * xRatio,
@@ -585,7 +587,11 @@ export default function FanChartEditorPanel({
           scaleType: detail.scale_type ?? detail.scaleType ?? 'log',
           xLabel: detail.x_label,
           yLabel: detail.y_label,
-        })
+        }
+        let baseAxes = normalizeAxes(detail.axes, detailFallback)
+        if (sourceAxes) {
+          baseAxes = mergeAxesStructure(baseAxes, sourceAxes, detailFallback)
+        }
         const styledAxes = withAxisStyle(baseAxes, axesStyle)
         const scaled = applyScaleToAxes(styledAxes, detail.scale_ratio ?? null)
         const nextAxes = scaled.axes

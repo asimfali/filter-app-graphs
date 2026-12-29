@@ -684,19 +684,31 @@ export default function AxisSettingsPanel({
   }
 
   const handleApplyAll = () => {
-    // Массово копируем оформление (цвета, шрифты, толщины линий) и масштабы
-    // (соотношение X:Y и общий масштаб). Диапазоны, подписи, шаг/границы шкал,
-    // подложка, калибровка и метаданные каждого графика остаются своими.
+    // Массово копируем оформление (цвета, шрифты, толщины линий), структуру
+    // осей (дополнительные оси и формулы пересчёта) и масштабы (соотношение
+    // X:Y и общий масштаб). Диапазоны/подписи первичных осей, подложка,
+    // калибровка и метаданные каждого графика остаются своими.
     setAxesError(null)
     const parsedScale = parseScaleFields()
     if (parsedScale.error) {
       setAxesError(parsedScale.error)
       return
     }
+    const rawError = validateRawAxes(axesConfig)
+    if (rawError) {
+      setAxesError(rawError)
+      return
+    }
+    const derivedError = validateDerivedAxes(axesConfig)
+    if (derivedError) {
+      setAxesError(derivedError)
+      return
+    }
     const availW = Number(plotScale?.availW)
     const availH = Number(plotScale?.availH)
     setPendingApplyAll({
       axesStyle: buildAxisStyle(),
+      sourceAxes: axesConfig,
       layerSettings,
       scaleSettings: {
         ratio: parsedScale.scaleRatio,
@@ -1303,7 +1315,7 @@ export default function AxisSettingsPanel({
       </div>
       {pendingApplyAll && (
         <ConfirmModal
-          message={`Применить оформление (цвета, шрифты, толщины линий) и масштабы (соотношение X:Y и общий масштаб) ко всем графикам списка${applyAllCount != null ? ` (${applyAllCount} шт.)` : ''}? Диапазоны осей, подписи, подложка, калибровка и метаданные не изменятся. Изменения сразу сохранятся и затронут работу других пользователей.`}
+          message={`Применить оформление (цвета, шрифты, толщины линий), структуру осей (дополнительные оси и формулы пересчёта) и масштабы (соотношение X:Y и общий масштаб) ко всем графикам списка${applyAllCount != null ? ` (${applyAllCount} шт.)` : ''}? Диапазоны и подписи первичных осей, подложка, калибровка и метаданные не изменятся. Изменения сразу сохранятся и затронут работу других пользователей.`}
           danger
           onConfirm={confirmApplyAll}
           onCancel={() => setPendingApplyAll(null)}
