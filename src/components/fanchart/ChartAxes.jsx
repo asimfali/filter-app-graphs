@@ -126,6 +126,12 @@ function numberOrNull(value) {
   return Number.isFinite(n) ? Math.max(0, n) : null
 }
 
+function signedNumberOrNull(value) {
+  if (value === null || value === undefined || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? Math.max(-1000, Math.min(1000, n)) : null
+}
+
 // Настройки подписи конкретной оси — только из per-axis override стиля
 // (axis_label_overrides[axis.id]); общих значений для всех осей нет, чтобы
 // X и Y настраивались независимо и не конфликтовали.
@@ -140,6 +146,11 @@ function axisLabelConfig(axis, style) {
     hideLabel: ov?.hide_ticks_under_label === true,
     hideSublabel: ov?.hide_ticks_under_sublabel === true,
     axisOffset: numberOrNull(ov?.axis_offset),
+    labelRotation: ov?.label_rotation === 0 || ov?.label_rotation === 90
+      ? ov.label_rotation
+      : null,
+    labelOffsetX: signedNumberOrNull(ov?.label_offset_x),
+    labelOffsetY: signedNumberOrNull(ov?.label_offset_y),
   }
 }
 
@@ -277,13 +288,17 @@ export default function ChartAxes({
     const sublabelDistance = labelCfg.sublabelDistance ?? autoSublabelDistance
     const tempY = yBase + dir * sublabelDistance
 
+    const xLabelRotation = labelCfg.labelRotation ?? 0
+    const xLabelX = labelX + (labelCfg.labelOffsetX ?? 0)
+    const xLabelY = labelY + (labelCfg.labelOffsetY ?? 0)
     const labelBox = axis.label && labelCfg.hideLabel
       ? textBBox({
         text: String(axis.label),
-        x: labelX,
-        y: labelY,
+        x: xLabelX,
+        y: xLabelY,
         fontSize: axisLabelFontSize,
         anchor: labelAnchor,
+        vertical: xLabelRotation === 90,
         measureText,
       })
       : null
@@ -347,11 +362,12 @@ export default function ChartAxes({
           )
         })}
         <text
-          x={labelX}
-          y={labelY}
+          x={xLabelX}
+          y={xLabelY}
           textAnchor={labelAnchor}
           fontSize={axisLabelFontSize}
           fill={textFill}
+          transform={xLabelRotation === 90 ? `rotate(-90 ${xLabelX} ${xLabelY})` : undefined}
           style={fontStyle}
           className={fontClass}
         >
@@ -420,14 +436,17 @@ export default function ChartAxes({
     const tempAnchor = isRight ? 'end' : 'start'
     const tempY = innerH - 2
 
+    const yLabelRotation = labelCfg.labelRotation ?? 90
+    const yLabelX = labelX + (labelCfg.labelOffsetX ?? 0)
+    const yLabelY = labelYShifted + (labelCfg.labelOffsetY ?? 0)
     const labelBox = axis.label && labelCfg.hideLabel
       ? textBBox({
         text: String(axis.label),
-        x: labelX,
-        y: labelYShifted,
+        x: yLabelX,
+        y: yLabelY,
         fontSize: axisLabelFontSize,
         anchor: labelAnchor,
-        vertical: true,
+        vertical: yLabelRotation === 90,
         measureText,
       })
       : null
@@ -500,12 +519,12 @@ export default function ChartAxes({
           )
         })}
         <text
-          x={labelX}
-          y={labelYShifted}
+          x={yLabelX}
+          y={yLabelY}
           textAnchor={labelAnchor}
           fontSize={axisLabelFontSize}
           fill={textFill}
-          transform={`rotate(-90 ${labelX} ${labelYShifted})`}
+          transform={yLabelRotation === 90 ? `rotate(-90 ${yLabelX} ${yLabelY})` : undefined}
           style={fontStyle}
           className={fontClass}
         >

@@ -78,6 +78,31 @@ describe('ChartAxes и LeaderLabel — стили', () => {
     expect(yTemp.getAttribute('x')).toBe('-40') // override y sublabel
   })
 
+  it('поворачивает подпись оси (0/90) и смещает её по X/Y из стиля', () => {
+    const props = makeAxisProps({
+      axis_label_overrides: {
+        x: { label_rotation: 90, label_offset_x: 10, label_offset_y: -5 },
+        y: { label_rotation: 0, label_offset_x: -7, label_offset_y: 8 },
+      },
+    })
+    props.axes = {
+      ...props.axes,
+      items: props.axes.items.map(item => (
+        item.id === 'x' ? { ...item, label: 'Q' } : { ...item, label: 'Pv' }
+      )),
+    }
+    const { container } = render(<ChartAxes {...props} />)
+    const texts = [...container.querySelectorAll('text')]
+    const qLabel = texts.find(t => t.textContent === 'Q')
+    const pvLabel = texts.find(t => t.textContent === 'Pv')
+    expect(qLabel.getAttribute('x')).toBe('210')
+    expect(qLabel.getAttribute('y')).toBe('123')
+    expect(qLabel.getAttribute('transform')).toBe('rotate(-90 210 123)')
+    expect(pvLabel.getAttribute('x')).toBe('-21')
+    expect(pvLabel.getAttribute('y')).toBe('0')
+    expect(pvLabel.getAttribute('transform')).toBeNull()
+  })
+
   it('рисует промежуточную сетку (тики) и отключает её по стилю', () => {
     const countXTicks = (props) => {
       const { container } = render(<ChartAxes {...props} />)
