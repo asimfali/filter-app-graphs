@@ -108,6 +108,29 @@ describe('AxisSettingsPanel — «Применить ко всем»', () => {
     expect(derived.derived).toEqual({ base_axis: 'y', formula: 'x * 2' })
   })
 
+  it('«Применить ко всем» позволяет галочками отключить Y-формулы и масштабы', () => {
+    const onApplyAll = vi.fn()
+    const { getByText } = render(
+      <AxisSettingsPanel
+        chart={chart} axes={baseAxes} layerSettings={null}
+        onApply={vi.fn()} onApplyAll={onApplyAll}
+        plotScale={{ chartKey: 1, x: 60, y: 30, availW: 600, availH: 350 }}
+      />,
+    )
+    fireEvent.click(getByText('Применить ко всем'))
+    const yLabel = getByText('Доп. оси и формулы пересчёта Y').closest('label')
+    fireEvent.click(yLabel.querySelector('input'))
+    const scalesLabel = getByText('Масштабы (соотношение X:Y и общий масштаб)').closest('label')
+    fireEvent.click(scalesLabel.querySelector('input'))
+    fireEvent.click(getByText('Подтвердить'))
+    expect(onApplyAll).toHaveBeenCalledTimes(1)
+    const payload = onApplyAll.mock.calls[0][0]
+    expect(payload.applyOptions.yAxes).toBe(false)
+    expect(payload.applyOptions.scales).toBe(false)
+    expect(payload.applyOptions.xAxes).toBe(true)
+    expect(payload.sourceAxes).toBeTruthy()
+  })
+
   it('показывает текущее соотношение X:Y и меняет масштаб X по полю', () => {
     const onApply = vi.fn()
     const scaledAxes = normalizeAxes({

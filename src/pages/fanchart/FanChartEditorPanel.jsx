@@ -477,6 +477,20 @@ export default function FanChartEditorPanel({
     const targetCharts = editor.charts.filter(chart => !String(chart.id).startsWith('new_'))
     const selectedId = editor.selectedChart?.id
     const isSameChart = (chart) => selectedId != null && String(chart.id) === String(selectedId)
+    const applyOptions = updates.applyOptions || {}
+    const opt = (key) => applyOptions[key] !== false
+    const applyAxesStyle = opt('axesStyle')
+    const applyXAxes = opt('xAxes')
+    const applyYAxes = opt('yAxes')
+    const applyLayerAxes = opt('layerAxes')
+    const applyLayerStyles = opt('layerStyles')
+    const applyAnnotationStyles = opt('annotationStyles')
+    const applyScales = opt('scales')
+    const structureOptions = {
+      x: applyXAxes,
+      y: applyYAxes,
+      layerAxes: applyLayerAxes,
+    }
     const axesStyle = updates.axesStyle ?? updates.axes?.style ?? null
     const sourceAxes = updates.sourceAxes ?? null
     const sourceLayerSettings = updates.layerSettings ?? editor.layerSettings ?? null
@@ -550,26 +564,38 @@ export default function FanChartEditorPanel({
     const saveStyleForChart = async (chart) => {
       try {
         if (isSameChart(chart)) {
-          const currentAxes = normalizeAxes(sourceAxes || editor.axes, {
+          const currentFallback = {
             xDomain: editor.xDomain,
             yDomain: editor.yDomain,
             scaleType: editor.scaleType,
             xLabel: editor.selectedChart?.x_label,
             yLabel: editor.selectedChart?.y_label,
             formulaVars: editor.formulaVars,
-          })
-          const styledAxes = withAxisStyle(currentAxes, axesStyle)
-          const scaled = applyScaleToAxes(styledAxes, editor.selectedChart?.scale_ratio ?? null)
-          const nextAxes = scaled.axes
-          const nextLayers = mergeLayerAppearance(editor.layerSettings, sourceLayers)
-          editor.setAxes(nextAxes)
-          const payload = {
-            axes: nextAxes,
-            layer_settings: nextLayers,
           }
-          if (scaled.applied) payload.scale_ratio = scaled.scaleRatio
+          let currentAxes = normalizeAxes(editor.axes, currentFallback)
+          if (sourceAxes && (applyXAxes || applyYAxes || applyLayerAxes)) {
+            currentAxes = mergeAxesStructure(
+              currentAxes,
+              sourceAxes,
+              currentFallback,
+              editor.formulaVars,
+              structureOptions,
+            )
+          }
+          const styledAxes = applyAxesStyle ? withAxisStyle(currentAxes, axesStyle) : currentAxes
+          const scaled = applyScales
+            ? applyScaleToAxes(styledAxes, editor.selectedChart?.scale_ratio ?? null)
+            : { axes: styledAxes, scaleRatio: editor.selectedChart?.scale_ratio ?? null, applied: false }
+          const nextAxes = scaled.axes
+          const nextLayers = applyLayerStyles
+            ? mergeLayerAppearance(editor.layerSettings, sourceLayers)
+            : editor.layerSettings
+          editor.setAxes(nextAxes)
+          const payload = { axes: nextAxes }
+          if (applyLayerStyles) payload.layer_settings = nextLayers
+          if (applyScales && scaled.applied) payload.scale_ratio = scaled.scaleRatio
           await selectionApi.fanChartSave(chart.id, payload)
-          if (scaled.applied && scaled.scaleRatio != null) {
+          if (applyScales && scaled.applied && scaled.scaleRatio != null) {
             editor.setSelectedChart(prev => (prev ? { ...prev, scale_ratio: scaled.scaleRatio } : prev))
           }
           return
@@ -594,24 +620,32 @@ export default function FanChartEditorPanel({
           formulaVars: getChartFormulaVars(detail),
         }
         let baseAxes = normalizeAxes(detail.axes, detailFallback)
-        if (sourceAxes) {
-          baseAxes = mergeAxesStructure(baseAxes, sourceAxes, detailFallback, editor.formulaVars)
+        if (sourceAxes && (applyXAxes || applyYAxes || applyLayerAxes)) {
+          baseAxes = mergeAxesStructure(
+            baseAxes,
+            sourceAxes,
+            detailFallback,
+            editor.formulaVars,
+            structureOptions,
+          )
         }
-        const styledAxes = withAxisStyle(baseAxes, axesStyle)
-        const scaled = applyScaleToAxes(styledAxes, detail.scale_ratio ?? null)
+        const styledAxes = applyAxesStyle ? withAxisStyle(baseAxes, axesStyle) : baseAxes
+        const scaled = applyScales
+          ? applyScaleToAxes(styledAxes, detail.scale_ratio ?? null)
+          : { axes: styledAxes, scaleRatio: detail.scale_ratio ?? null, applied: false }
         const nextAxes = scaled.axes
-        const nextLayers = mergeLayerAppearance(detail.layer_settings, sourceLayers)
-        const annotationResult = applyAnnotationAppearance(
-          detail.annotations,
-          detail.curves,
-          annotationStyles,
-        )
-        const payload = {
-          axes: nextAxes,
-          layer_settings: nextLayers,
+        const nextLayers = applyLayerStyles
+          ? mergeLayerAppearance(detail.layer_settings, sourceLayers)
+          : detail.layer_settings
+        const annotationResult = applyAnnotationStyles
+          ? applyAnnotationAppearance(detail.annotations, detail.curves, annotationStyles)
+          : { annotations: detail.annotations, changed: false }
+        const payload = { axes: nextAxes }
+        if (applyLayerStyles) payload.layer_settings = nextLayers
+        if (applyScales && scaled.applied) payload.scale_ratio = scaled.scaleRatio
+        if (applyAnnotationStyles && annotationResult.changed) {
+          payload.annotations = annotationResult.annotations
         }
-        if (scaled.applied) payload.scale_ratio = scaled.scaleRatio
-        if (annotationResult.changed) payload.annotations = annotationResult.annotations
         await selectionApi.fanChartSave(chart.id, payload)
       } catch {
         // Ошибка одного графика не должна мешать остальным.
