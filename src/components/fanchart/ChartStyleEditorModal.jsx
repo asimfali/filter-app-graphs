@@ -910,6 +910,61 @@ export default function ChartStyleEditorModal({
                             bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1 w-24"
                         />
                       </label>
+                      <label className="flex flex-col gap-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+                        Поворот подписи
+                        <select
+                          value={ov.label_rotation === 0 || ov.label_rotation === 90
+                            ? String(ov.label_rotation) : ''}
+                          disabled={disabled}
+                          onChange={e => patchAxisOverride(
+                            axisId,
+                            'label_rotation',
+                            e.target.value === '' ? null : Number(e.target.value),
+                          )}
+                          className="text-xs rounded border border-gray-200 dark:border-gray-700
+                            bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1"
+                        >
+                          <option value="">как обычно</option>
+                          <option value="0">0°</option>
+                          <option value="90">90°</option>
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+                        Смещение X, px
+                        <input
+                          type="number"
+                          min={-1000}
+                          max={1000}
+                          placeholder="0"
+                          value={ov.label_offset_x ?? ''}
+                          disabled={disabled}
+                          onChange={e => patchAxisOverride(
+                            axisId,
+                            'label_offset_x',
+                            e.target.value === '' ? null : Number(e.target.value),
+                          )}
+                          className="text-xs rounded border border-gray-200 dark:border-gray-700
+                            bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1 w-24"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+                        Смещение Y, px
+                        <input
+                          type="number"
+                          min={-1000}
+                          max={1000}
+                          placeholder="0"
+                          value={ov.label_offset_y ?? ''}
+                          disabled={disabled}
+                          onChange={e => patchAxisOverride(
+                            axisId,
+                            'label_offset_y',
+                            e.target.value === '' ? null : Number(e.target.value),
+                          )}
+                          className="text-xs rounded border border-gray-200 dark:border-gray-700
+                            bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1 w-24"
+                        />
+                      </label>
                       <CheckField
                         label={`Скрывать тики под «${labelDisplay}»`}
                         checked={ov.hide_ticks_under_label === true}
