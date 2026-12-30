@@ -245,6 +245,16 @@ function normalizeAxisLabelOverrides(raw) {
       const offset = normalizeOptionalDistance(value.axis_offset, null)
       if (offset != null) entry.axis_offset = offset
     }
+    if (value.label_rotation !== undefined && value.label_rotation !== null && value.label_rotation !== '') {
+      const rot = Number(value.label_rotation)
+      if (rot === 0 || rot === 90) entry.label_rotation = rot
+    }
+    for (const key of ['label_offset_x', 'label_offset_y']) {
+      if (value[key] !== undefined && value[key] !== null && value[key] !== '') {
+        const n = Number(value[key])
+        if (Number.isFinite(n)) entry[key] = Math.max(-1000, Math.min(1000, n))
+      }
+    }
     if (Object.keys(entry).length) out[axisId] = entry
   }
   return out

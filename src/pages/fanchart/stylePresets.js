@@ -174,6 +174,13 @@ function optionalDistance(value, fallback = null) {
   return Math.max(0, Math.min(500, n))
 }
 
+function optionalOffset(value, fallback = null) {
+  if (value === null || value === undefined || value === '') return fallback
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(-1000, Math.min(1000, n))
+}
+
 function normalizePerAxis(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
   const out = {}
@@ -198,6 +205,18 @@ function normalizePerAxis(raw) {
     if (value.axis_offset !== undefined && value.axis_offset !== null && value.axis_offset !== '') {
       const offset = optionalDistance(value.axis_offset, null)
       if (offset != null) entry.axis_offset = offset
+    }
+    if (value.label_rotation !== undefined && value.label_rotation !== null && value.label_rotation !== '') {
+      const rot = Number(value.label_rotation)
+      if (rot === 0 || rot === 90) entry.label_rotation = rot
+    }
+    if (value.label_offset_x !== undefined && value.label_offset_x !== null && value.label_offset_x !== '') {
+      const dx = optionalOffset(value.label_offset_x, null)
+      if (dx != null) entry.label_offset_x = dx
+    }
+    if (value.label_offset_y !== undefined && value.label_offset_y !== null && value.label_offset_y !== '') {
+      const dy = optionalOffset(value.label_offset_y, null)
+      if (dy != null) entry.label_offset_y = dy
     }
     if (Object.keys(entry).length) out[axisId] = entry
   }
