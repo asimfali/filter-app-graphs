@@ -28,6 +28,7 @@ import {
   removeChartFilter,
 } from './filterTags'
 import { resolveStyleForPurpose } from './stylePresets'
+import { getChartFormulaVars } from './chartFormulaVars'
 import {
   getLayerOrder,
   getRuntimeLayers,
@@ -541,12 +542,17 @@ export default function useFanChartData() {
 
   function normalizeLoadedExtras(data, xDomain, yDomain) {
     const calibration = normalizeCalibration(data.background_calibration)
+    const formulaVars = getChartFormulaVars({
+      filters: data.filters,
+      product_external_id: data.product_external_id,
+    })
     let nextAxes = normalizeAxes(data.axes, {
       xDomain,
       yDomain,
       scaleType: data.scale_type ?? data.scaleType ?? 'log',
       xLabel: data.x_label,
       yLabel: data.y_label,
+      formulaVars,
     })
     // Тип шкалы первичных осей синхронизируем с калибровкой только когда
     // в сохранённом графике нет собственной конфигурации осей (legacy).
@@ -963,6 +969,7 @@ export default function useFanChartData() {
       scaleType: selectedChart?.scaleType ?? selectedChart?.scale_type ?? 'log',
       xLabel: selectedChart?.x_label,
       yLabel: selectedChart?.y_label,
+      formulaVars: getChartFormulaVars(selectedChart),
     })
     setAxesState(normalized)
     const { xAxis, yAxis } = getPrimaryAxes(normalized)
@@ -1606,7 +1613,7 @@ export default function useFanChartData() {
           }
           return axis
         }),
-      })
+      }, { formulaVars: getChartFormulaVars(selectedChart) })
       setAxesState(nextAxes)
       const nextPrimary = getPrimaryAxes(nextAxes)
       const nextXAxis = nextPrimary.xAxis
@@ -1698,6 +1705,7 @@ export default function useFanChartData() {
       scaleType: chart.scaleType ?? chart.scale_type ?? 'log',
       xLabel: chart.x_label,
       yLabel: chart.y_label,
+      formulaVars: getChartFormulaVars(chart),
     })
     const { xAxis, yAxis } = getPrimaryAxes(safeAxes)
     const safeBound = (axis, value, fallback, edge) => {
@@ -2168,6 +2176,10 @@ export default function useFanChartData() {
   const scaleType = selectedChart?.scaleType ?? selectedChart?.scale_type ?? 'log'
   const scaleRatio = selectedChart?.scale_ratio ?? null
 
+  const formulaVars = useMemo(
+    () => getChartFormulaVars(selectedChart),
+    [selectedChart],
+  )
   const chartHeight = window.innerHeight - 340
   // Ширину поля больше не ограничиваем legacy scale_ratio: раньше он задавал
   // «портретную» ширину SVG (height / ratio) и график оставался маленьким
@@ -2213,6 +2225,7 @@ export default function useFanChartData() {
     chartWidth, chartHeight,
     plotScale, handlePlotScaleChange,
     stylePresets, reloadStylePresets, setChartStyleLink, editorStyle, editorStylePreset,
+    formulaVars,
     layers, reloadLayers, layerPresets, reloadLayerPresets,
     stylePurposes, reloadStylePurposes,
 

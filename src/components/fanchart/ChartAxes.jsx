@@ -2,13 +2,89 @@
 import { filterTicks, formatTick, generateAxisTicks, isXAxis } from '../../pages/fanchart/chartMath'
 import { estimateTextWidth } from '../../pages/fanchart/labelLayout'
 
+function extendDerivedTicksRaw(axis, min, max, ticks) {
+  if (!axis?.derived) return ticks
+  const lo = Math.min(min, max)
+  const hi = Math.max(min, max)
+  if (!(Number.isFinite(lo) && Number.isFinite(hi) && lo < hi)) return ticks
+  const eps = 1e-9 * Math.max(1, Math.abs(lo), Math.abs(hi))
+  const inRange = (v) => Number.isFinite(v) && v >= lo - eps && v <= hi + eps
+  const result = [...(ticks || [])].filter(inRange).sort((a, b) => a - b)
+  const isLog = axis?.scale_type === 'log'
+  let step = null
+  if (result.length >= 2) {
+    const a = result[result.length - 2]
+    const b = result[result.length - 1]
+    if (isLog && a > 0 && b > a) step = b / a
+    else if (!isLog && b > a) step = b - a
+  }
+  const baseAllIntegers = result.length > 0 && result.every(t => Number.isInteger(t))
+  const pushCandidate = (v) => {
+    if (!Number.isFinite(v)) return
+    let candidate = v
+    if (baseAllIntegers) {
+      candidate = Math.round(v)
+      if (!Number.isInteger(candidate)) return
+    }
+    if (!inRange(candidate)) return
+    if (result.some(t => Math.abs(t - candidate) <= 1e-9 * Math.max(1, Math.abs(candidate)))) return
+    result.push(candidate)
+  }
+  if (step && step > 0) {
+    if (isLog) {
+      let v = result[result.length - 1]
+      for (let i = 0; i < 60; i++) {
+        v *= step
+        if (!inRange(v)) break
+        pushCandidate(v)
+      }
+      let vDown = result[0]
+      for (let i = 0; i < 60; i++) {
+        vDown /= step
+        if (!inRange(vDown)) break
+        pushCandidate(vDown)
+      }
+    } else {
+      let v = result[result.length - 1]
+      for (let i = 0; i < 60; i++) {
+        v += step
+        if (!inRange(v)) break
+        pushCandidate(v)
+      }
+      let vDown = result[0]
+      for (let i = 0; i < 60; i++) {
+        vDown -= step
+        if (!inRange(vDown)) break
+        pushCandidate(vDown)
+      }
+    }
+  }
+  // Крайние значения диапазона добавляем только если они целые (без
+  // дробных подписей вроде 26.13) и до ближайшего тика есть заметный зазор.
+  if (result.length) {
+    const tol = Math.max(1e-9, Math.abs(hi - lo) * 1e-4)
+    const loRounded = Math.round(lo)
+    const hiRounded = Math.round(hi)
+    if (Math.abs(lo - loRounded) < 1e-6 && loRounded - lo <= tol && result[0] - lo > tol) {
+      result.push(loRounded)
+    }
+    if (Math.abs(hi - hiRounded) < 1e-6 && hi - hiRounded <= tol && hi - result[result.length - 1] > tol) {
+      result.push(hiRounded)
+    }
+  } else if (baseAllIntegers) {
+    result.push(Math.round(lo), Math.round(hi))
+  }
+  return [...new Set(result)].sort((a, b) => a - b)
+}
+
 function TicksForAxis({ axis, scale, domain }) {
-  const ticks = filterTicks(
-    generateAxisTicks(axis, domain[0], domain[1], isXAxis(axis) ? 10 : 8),
-    scale,
-    isXAxis(axis) ? 28 : 18,
-  )
-  return ticks
+  const raw = generateAxisTicks(axis, domain[0], domain[1], isXAxis(axis) ? 10 : 8)
+  const extended = axis?.derived
+    ? extendDerivedTicksRaw(axis, domain[0], domain[1], raw)
+    : raw
+  const labelTicks = filterTicks(extended, scale, isXAxis(axis) ? 28 : 18)
+  const tickTicks = filterTicks(extended, scale, 3)
+  return { labelTicks, tickTicks, labelSet: new Set(labelTicks) }
 }
 
 function axisMidValue(axis) {
@@ -63,13 +139,20 @@ function axisLabelConfig(axis, style) {
     sublabelDistance: numberOrNull(ov?.sublabel_distance),
     hideLabel: ov?.hide_ticks_under_label === true,
     hideSublabel: ov?.hide_ticks_under_sublabel === true,
+    axisOffset: numberOrNull(ov?.axis_offset),
   }
 }
 
 // Приблизительный bounding box текста в координатах группы графика.
-function textBBox({ text, x, y, fontSize, anchor = 'start', vertical = false }) {
-  const w = estimateTextWidth(text, fontSize)
-  const pad = 1
+function textBBox({ text, x, y, fontSize, anchor = 'start', vertical = false, measureText = null }) {
+  let measured = null
+  if (typeof measureText === 'function') {
+    try { measured = Number(measureText(text, fontSize)) } catch { measured = null }
+  }
+  const w = Number.isFinite(measured) && measured > 0
+    ? measured
+    : estimateTextWidth(text, fontSize)
+  const pad = 0.5
   const h = fontSize
   if (!vertical) {
     let left = x
@@ -90,7 +173,7 @@ function textBBox({ text, x, y, fontSize, anchor = 'start', vertical = false }) 
   // Глифы над базовой линией (асиценты) после rotate(-90) уходят в -x,
   // под базовой линией (десценты) — в +x.
   return {
-    x1: x - h * 0.85 - pad,
+    x1: x - h * 0.75 - pad,
     x2: x + h * 0.2 + pad,
     y1: top - pad,
     y2: top + w + pad,
@@ -106,7 +189,7 @@ function rectsOverlap(a, b) {
  * Первичные оси сохраняют привычное расположение подписей.
  */
 export default function ChartAxes({
-  axes, scales, domains, innerW, innerH,
+  axes, scales, domains, innerW, innerH, measureText = null,
 }) {
   if (!axes?.items?.length) return null
   const style = axes.style ?? {}
@@ -129,6 +212,13 @@ export default function ChartAxes({
   const styleLabelColor = typeof style.axis_label_color === 'string' ? style.axis_label_color : ''
   const styleTickColor = typeof style.axis_tick_color === 'string' ? style.axis_tick_color : ''
   const labelArrowOffset = showArrows ? arrowLen : 0
+  const spacingX = Number.isFinite(Number(style.axis_spacing_x)) && Number(style.axis_spacing_x) >= 0
+    ? Number(style.axis_spacing_x) : 44
+  const spacingY = Number.isFinite(Number(style.axis_spacing_y)) && Number(style.axis_spacing_y) >= 0
+    ? Number(style.axis_spacing_y) : 52
+  const showMinorTicks = style.axis_show_minor_ticks !== false
+  const minorTickSize = Number.isFinite(Number(style.axis_minor_tick_size))
+    ? Math.max(0, Number(style.axis_minor_tick_size)) : 2
   const tickTextOffsetX = Math.ceil(Math.max(tickSize, axisTickFontSize * 0.75))
   const tickTextOffsetY = Math.ceil(Math.max(tickSize, axisTickFontSize) + 4)
   const splitYSides = axes.items.some(a => a.orientation === 'left')
@@ -157,11 +247,12 @@ export default function ChartAxes({
     const scale = scales[axis.id]
     const domain = domains[axis.id] ?? [axis.min, axis.max]
     if (!scale || !domain) return
-    const ticks = TicksForAxis({ axis, scale, domain })
-    const extraOffset = idx * 44
+    const tickData = TicksForAxis({ axis, scale, domain })
+    const { labelTicks, tickTicks, labelSet } = tickData
+    const labelCfg = axisLabelConfig(axis, style)
+    const extraOffset = labelCfg.axisOffset != null ? labelCfg.axisOffset : idx * spacingX
     const yBase = isTop ? 0 - extraOffset : innerH + extraOffset
     const dir = isTop ? -1 : 1
-    const labelCfg = axisLabelConfig(axis, style)
     // Подпись оси X — у правой стрелки, вплотную к своим тикам.
     const autoLabelDistance = tickTextOffsetY + axisLabelFontSize + 2
     const labelDistance = labelCfg.labelDistance ?? autoLabelDistance
@@ -193,6 +284,7 @@ export default function ChartAxes({
         y: labelY,
         fontSize: axisLabelFontSize,
         anchor: labelAnchor,
+        measureText,
       })
       : null
     const tempBox = tempText && labelCfg.hideSublabel
@@ -202,6 +294,7 @@ export default function ChartAxes({
         y: tempY,
         fontSize: axisTickFontSize,
         anchor: 'start',
+        measureText,
       })
       : null
     const tickIsCovered = (t) => {
@@ -214,6 +307,7 @@ export default function ChartAxes({
         y: tickY,
         fontSize: axisTickFontSize,
         anchor: 'middle',
+        measureText,
       })
       return Boolean(
         (labelBox && rectsOverlap(box, labelBox))
@@ -230,12 +324,14 @@ export default function ChartAxes({
             fill={stroke}
           />
         )}
-        {(axis.show_ticks !== false) && ticks.map(t => {
+        {(axis.show_ticks !== false) && (showMinorTicks ? tickTicks : labelTicks).map(t => {
           const x = scale(t)
+          const isLabelTick = labelSet.has(t)
+          const length = isLabelTick || !showMinorTicks ? tickSize : minorTickSize
           return (
             <g key={`xt-${axis.id}-${t}`}>
-              <line x1={x} y1={yBase} x2={x} y2={yBase + tickSize * dir} stroke={stroke} strokeWidth={tickWidth} />
-              {isTickLabelVisible(t, axis) && !tickIsCovered(t) && (
+              <line x1={x} y1={yBase} x2={x} y2={yBase + length * dir} stroke={stroke} strokeWidth={tickWidth} />
+              {isLabelTick && isTickLabelVisible(t, axis) && !tickIsCovered(t) && (
                 <text
                   x={x} y={yBase + tickTextOffsetY * dir}
                   textAnchor="middle"
@@ -282,18 +378,18 @@ export default function ChartAxes({
     const scale = scales[axis.id]
     const domain = domains[axis.id] ?? [axis.min, axis.max]
     if (!scale || !domain) return
-    const ticks = TicksForAxis({ axis, scale, domain })
-    const extraOffset = idx * 52
+    const { labelTicks, tickTicks, labelSet } = TicksForAxis({ axis, scale, domain })
+    const labelCfg = axisLabelConfig(axis, style)
+    const extraOffset = labelCfg.axisOffset != null ? labelCfg.axisOffset : idx * spacingY
     const xBase = isRight ? innerW + 10 + extraOffset : -(extraOffset)
     const dir = isRight ? 1 : -1
     const stroke = styleAxisColor || axis.color || '#9ca3af'
     const textFill = styleLabelColor || axis.color || '#6b7280'
     const tickTextFill = styleTickColor || axis.color || '#6b7280'
-    const labelCfg = axisLabelConfig(axis, style)
     // Верхнюю числовую подпись (у стрелки) не показываем — на её месте
     // вертикальная подпись оси, поэтому она всегда рядом с осью и не
     // растягивает поле из-за длинных чисел соседних осей.
-    const topTick = ticks.length ? ticks[ticks.length - 1] : null
+    const topTick = labelTicks.length ? labelTicks[labelTicks.length - 1] : null
     const autoLabelDistance = tickTextOffsetX + Math.ceil(axisLabelFontSize * 0.5)
     const labelDistance = labelCfg.labelDistance ?? autoLabelDistance
     const labelX = xBase + dir * labelDistance
@@ -332,6 +428,7 @@ export default function ChartAxes({
         fontSize: axisLabelFontSize,
         anchor: labelAnchor,
         vertical: true,
+        measureText,
       })
       : null
     const tempBox = tempText && labelCfg.hideSublabel
@@ -342,12 +439,19 @@ export default function ChartAxes({
         fontSize: axisTickFontSize,
         anchor: tempAnchor,
         vertical: true,
+        measureText,
       })
       : null
     const tickIsCovered = (t, y) => {
       if (!labelBox && !tempBox) return false
       const tickX = xBase + tickTextOffsetX * dir
-      const w = estimateTextWidth(formatTick(t), axisTickFontSize)
+      let measured = null
+      if (typeof measureText === 'function') {
+        try { measured = Number(measureText(formatTick(t), axisTickFontSize)) } catch { measured = null }
+      }
+      const w = Number.isFinite(measured) && measured > 0
+        ? measured
+        : estimateTextWidth(formatTick(t), axisTickFontSize)
       const left = isRight ? tickX : tickX - w
       const box = {
         x1: left - 1,
@@ -370,13 +474,15 @@ export default function ChartAxes({
             fill={stroke}
           />
         )}
-        {(axis.show_ticks !== false) && ticks.map(t => {
+        {(axis.show_ticks !== false) && (showMinorTicks ? tickTicks : labelTicks).map(t => {
           const y = scale(t)
-          const isTopTick = topTick != null && t === topTick
+          const isLabelTick = labelSet.has(t)
+          const isTopTick = isLabelTick && topTick != null && t === topTick
+          const length = isLabelTick || !showMinorTicks ? tickSize : minorTickSize
           return (
             <g key={`yt-${axis.id}-${t}`}>
-              <line x1={xBase} y1={y} x2={xBase + tickSize * dir} y2={y} stroke={stroke} strokeWidth={tickWidth} />
-              {!isTopTick && isTickLabelVisible(t, axis) && !tickIsCovered(t, y) && (
+              <line x1={xBase} y1={y} x2={xBase + length * dir} y2={y} stroke={stroke} strokeWidth={tickWidth} />
+              {isLabelTick && !isTopTick && isTickLabelVisible(t, axis) && !tickIsCovered(t, y) && (
                 <text
                   x={xBase + tickTextOffsetX * dir}
                   y={y}

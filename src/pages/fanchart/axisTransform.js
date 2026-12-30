@@ -7,6 +7,24 @@ const FUNCTIONS = {
   abs: { arity: 1, fn: Math.abs },
 }
 
+// Переменные формул. D — диаметр рабочего колеса (Dрк) графика; допускаем
+// несколько написаний (D, Dрк, D_RK, diam_RK).
+const VAR_ALIASES = {
+  x: 'x',
+  t: 't',
+  t0: 't0',
+  d: 'D',
+  dрк: 'D',
+  d_rk: 'D',
+  drk: 'D',
+  diam_rk: 'D',
+}
+
+function canonicalVar(name) {
+  const key = String(name ?? '').toLowerCase()
+  return VAR_ALIASES[key] || null
+}
+
 const formulaCache = new Map()
 
 function tokenize(source) {
@@ -25,8 +43,8 @@ function tokenize(source) {
       i += match[0].length
       continue
     }
-    if (/[A-Za-z_]/.test(ch)) {
-      const match = source.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/)
+    if (/[A-Za-zА-Яа-яЁё_]/.test(ch)) {
+      const match = source.slice(i).match(/^[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*/)
       tokens.push({ type: 'id', value: match[0] })
       i += match[0].length
       continue
@@ -117,8 +135,9 @@ class FormulaParser {
     }
     if (tok.type === 'id') {
       this.pos++
-      if (tok.value === 'x' || tok.value === 't' || tok.value === 't0') {
-        return { type: 'var', name: tok.value }
+      const varName = canonicalVar(tok.value)
+      if (varName) {
+        return { type: 'var', name: varName }
       }
       const fn = FUNCTIONS[tok.value]
       if (!fn) throw new Error(`Неизвестная переменная «${tok.value}»`)
@@ -156,24 +175,25 @@ function compileNode(node) {
   if (node.type === 'var') {
     if (node.name === 'x') return x => x
     if (node.name === 't') return (x, t) => t
-    return (x, t, t0) => t0
+    if (node.name === 't0') return (x, t, t0) => t0
+    return (x, t, t0, extra) => (extra ? extra[node.name] : undefined)
   }
   if (node.type === 'unary') {
     const arg = compileNode(node.arg)
-    return (x, t, t0) => -arg(x, t, t0)
+    return (x, t, t0, extra) => -arg(x, t, t0, extra)
   }
   if (node.type === 'call') {
     const arg = compileNode(node.arg)
-    return (x, t, t0) => node.fn(arg(x, t, t0))
+    return (x, t, t0, extra) => node.fn(arg(x, t, t0, extra))
   }
   const left = compileNode(node.left)
   const right = compileNode(node.right)
   switch (node.op) {
-    case '+': return (x, t, t0) => left(x, t, t0) + right(x, t, t0)
-    case '-': return (x, t, t0) => left(x, t, t0) - right(x, t, t0)
-    case '*': return (x, t, t0) => left(x, t, t0) * right(x, t, t0)
-    case '/': return (x, t, t0) => left(x, t, t0) / right(x, t, t0)
-    case '^': return (x, t, t0) => left(x, t, t0) ** right(x, t, t0)
+    case '+': return (x, t, t0, e) => left(x, t, t0, e) + right(x, t, t0, e)
+    case '-': return (x, t, t0, e) => left(x, t, t0, e) - right(x, t, t0, e)
+    case '*': return (x, t, t0, e) => left(x, t, t0, e) * right(x, t, t0, e)
+    case '/': return (x, t, t0, e) => left(x, t, t0, e) / right(x, t, t0, e)
+    case '^': return (x, t, t0, e) => left(x, t, t0, e) ** right(x, t, t0, e)
     default: return () => NaN
   }
 }
@@ -199,13 +219,22 @@ export function compileAxisFormula(formula) {
  * Возвращает { evaluate, inverse, min, max, error } или null, если
  * у оси нет настроек пересчёта.
  */
-export function createDerivedTransform(axis, baseAxis) {
+export function createDerivedTransform(axis, baseAxis, formulaVars = {}) {
   const derived = axis?.derived
   if (!derived || !baseAxis) return null
   const formula = String(derived.formula ?? '').trim()
   if (!formula) return { error: 'Задайте формулу пересчёта' }
   const compiled = compileAxisFormula(formula)
   if (compiled.error) return { error: compiled.error }
+  const extraVars = {}
+  if (compiled.vars?.D) {
+    const raw = formulaVars?.D ?? formulaVars?.d ?? formulaVars?.diam_RK ?? formulaVars?.diam_rk
+    const d = Number(raw)
+    if (raw == null || raw === '' || !Number.isFinite(d) || d === 0) {
+      return { error: 'Не задан диаметр РК (Dрк) у графика' }
+    }
+    extraVars.D = d
+  }
 
   const toNumberOrNull = (value) => {
     if (value === null || value === undefined || value === '') return null
@@ -222,7 +251,7 @@ export function createDerivedTransform(axis, baseAxis) {
   }
   const tValue = temperature ?? 0
   const t0Value = baseTemperature ?? 0
-  const evaluate = x => compiled.evaluate(x, tValue, t0Value)
+  const evaluate = x => compiled.evaluate(x, tValue, t0Value, extraVars)
 
   const baseMin = Number(baseAxis.min)
   const baseMax = Number(baseAxis.max)

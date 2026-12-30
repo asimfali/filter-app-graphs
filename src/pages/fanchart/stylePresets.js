@@ -108,6 +108,10 @@ export function defaultChartStyle() {
       label_color: '',
       tick_color: '',
       per_axis: {},
+      axis_spacing_x: 44,
+      axis_spacing_y: 52,
+      show_minor_ticks: true,
+      minor_tick_size: 2,
     },
     grid: {
       major_width: 1,
@@ -118,6 +122,7 @@ export function defaultChartStyle() {
       line_type: 'dashed',
       major_line_type: null,
       minor_line_type: null,
+      show_minor_grid: true,
     },
     layers: styleLayerDefaults(),
     annotations: {
@@ -189,6 +194,10 @@ function normalizePerAxis(raw) {
     }
     if (typeof value.hide_ticks_under_sublabel === 'boolean') {
       entry.hide_ticks_under_sublabel = value.hide_ticks_under_sublabel
+    }
+    if (value.axis_offset !== undefined && value.axis_offset !== null && value.axis_offset !== '') {
+      const offset = optionalDistance(value.axis_offset, null)
+      if (offset != null) entry.axis_offset = offset
     }
     if (Object.keys(entry).length) out[axisId] = entry
   }
@@ -288,6 +297,10 @@ export function normalizeChartStyle(raw) {
       label_color: color(axesSrc.label_color, base.axes.label_color),
       tick_color: color(axesSrc.tick_color, base.axes.tick_color),
       per_axis: normalizePerAxis(axesSrc.per_axis),
+      axis_spacing_x: num(axesSrc.axis_spacing_x, base.axes.axis_spacing_x, 0, 500),
+      axis_spacing_y: num(axesSrc.axis_spacing_y, base.axes.axis_spacing_y, 0, 500),
+      show_minor_ticks: bool(axesSrc.show_minor_ticks, base.axes.show_minor_ticks),
+      minor_tick_size: num(axesSrc.minor_tick_size, base.axes.minor_tick_size, 0, 40),
     },
     grid: {
       ...gridSrc,
@@ -303,6 +316,7 @@ export function normalizeChartStyle(raw) {
       minor_line_type: gridSrc.minor_line_type == null
         ? base.grid.minor_line_type
         : lineType(gridSrc.minor_line_type, gridLineType),
+      show_minor_grid: bool(gridSrc.show_minor_grid, base.grid.show_minor_grid),
     },
     layers: {
       ...layersSrc,
@@ -382,9 +396,14 @@ export function styleToAxesStyle(style) {
   out.grid_line_type = gridLineType
   out.grid_major_line_type = grid.major_line_type || gridLineType
   out.grid_minor_line_type = grid.minor_line_type || gridLineType
+  out.grid_show_minor = grid.show_minor_grid !== false
   if (axes.color) out.axis_color = axes.color
   if (axes.label_color) out.axis_label_color = axes.label_color
   if (axes.tick_color) out.axis_tick_color = axes.tick_color
+  out.axis_spacing_x = axes.axis_spacing_x
+  out.axis_spacing_y = axes.axis_spacing_y
+  out.axis_show_minor_ticks = axes.show_minor_ticks
+  out.axis_minor_tick_size = axes.minor_tick_size
   if (axes.per_axis && typeof axes.per_axis === 'object' && Object.keys(axes.per_axis).length) {
     out.axis_label_overrides = axes.per_axis
   }

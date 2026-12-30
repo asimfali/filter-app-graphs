@@ -162,6 +162,7 @@ export default function FanChartEditor({
   onPlotScaleChange = null,
   snapEnabled = false,
   chartStyle = null,
+  formulaVars = {},
 }) {
   const resolvedAxes = useMemo(() => {
     const base = normalizeAxes(
@@ -172,10 +173,11 @@ export default function FanChartEditor({
         scaleType,
         xLabel,
         yLabel,
+        formulaVars,
       },
     )
     return chartStyle ? applyStyleToAxes(base, chartStyle) : base
-  }, [axes, xDomainProp, yDomainProp, scaleType, xLabel, yLabel, chartStyle])
+  }, [axes, xDomainProp, yDomainProp, scaleType, xLabel, yLabel, chartStyle, formulaVars])
 
   const resolvedLayerSettings = useMemo(() => {
     const base = applyLayerRegistryToLayers(layerSettings ?? defaultLayerSettings())
@@ -328,8 +330,8 @@ export default function FanChartEditor({
   }, [innerW, innerH])
 
   const viewInfo = useMemo(
-    () => createViewScales(resolvedAxes, innerW, innerH, view),
-    [resolvedAxes, innerW, innerH, view],
+    () => createViewScales(resolvedAxes, innerW, innerH, view, formulaVars),
+    [resolvedAxes, innerW, innerH, view, formulaVars],
   )
   const { scales, baseScales } = viewInfo
   const { xAxis: primaryXAxis, yAxis: primaryYAxis } = getPrimaryAxes(resolvedAxes)
@@ -1255,16 +1257,22 @@ export default function FanChartEditor({
             const majorDash = styleLineDasharray(gs.grid_major_line_type)
             const gridOpacity = Number.isFinite(Number(gs.grid_opacity))
               ? Number(gs.grid_opacity) : 1
+            const showMinorGrid = gs.grid_show_minor !== false
+            const minorWidth = Math.max(1, Number(gs.grid_minor_width) || 0.5)
             return (
               <g pointerEvents="none" opacity={gridOpacity}>
-                <GridRows scale={primaryYScale} width={innerW}
-                  stroke={minorColor} strokeDasharray={minorDash || undefined}
-                  strokeWidth={gs.grid_minor_width ?? 0.5}
-                  tickValues={gridYTicks.minor} />
-                <GridColumns scale={primaryXScale} height={innerH}
-                  stroke={minorColor} strokeDasharray={minorDash || undefined}
-                  strokeWidth={gs.grid_minor_width ?? 0.5}
-                  tickValues={gridXTicks.minor} />
+                {showMinorGrid && (
+                  <>
+                    <GridRows scale={primaryYScale} width={innerW}
+                      stroke={minorColor} strokeDasharray={minorDash || undefined}
+                      strokeWidth={minorWidth}
+                      tickValues={gridYTicks.minor} />
+                    <GridColumns scale={primaryXScale} height={innerH}
+                      stroke={minorColor} strokeDasharray={minorDash || undefined}
+                      strokeWidth={minorWidth}
+                      tickValues={gridXTicks.minor} />
+                  </>
+                )}
                 <GridRows scale={primaryYScale} width={innerW}
                   stroke={majorColor} strokeDasharray={majorDash || undefined}
                   strokeWidth={gs.grid_major_width ?? 1}
@@ -1662,6 +1670,7 @@ export default function FanChartEditor({
               innerH={innerH}
               margin={margin}
               primaryIds={{ x: resolvedAxes.primary_x, y: resolvedAxes.primary_y }}
+              measureText={measureText}
             />
           </g>
         </g>
