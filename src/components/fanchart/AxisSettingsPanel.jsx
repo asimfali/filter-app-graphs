@@ -10,9 +10,20 @@ import { createDerivedTransform } from '../../pages/fanchart/axisTransform'
 import Field from './Field'
 import ExactNumberInput from '../common/ExactNumberInput'
 import ConfirmModal from '../common/ConfirmModal'
+import Modal from '../common/Modal'
 import { parseLocaleNumber } from '../../utils/localeNumber'
 
 const EMPTY_FORMULA_VARS = {}
+
+const APPLY_ALL_OPTIONS = [
+  { key: 'axesStyle', label: 'Оформление осей (цвета, толщины, шрифты, тики, подписи)' },
+  { key: 'xAxes', label: 'Доп. оси и формулы пересчёта X' },
+  { key: 'yAxes', label: 'Доп. оси и формулы пересчёта Y' },
+  { key: 'layerAxes', label: 'Привязка слоёв к осям' },
+  { key: 'layerStyles', label: 'Оформление слоёв (цвета, толщины, линии, шрифты)' },
+  { key: 'annotationStyles', label: 'Оформление выносок' },
+  { key: 'scales', label: 'Масштабы (соотношение X:Y и общий масштаб)' },
+]
 
 function axisLabel(axis) {
   if (!axis) return ''
@@ -106,6 +117,9 @@ export default function AxisSettingsPanel({
   const [axesConfig, setAxesConfig] = useState(resolvedAxesProp)
   const [axesError, setAxesError] = useState(null)
   const [pendingApplyAll, setPendingApplyAll] = useState(null)
+  const [applyAllOptions, setApplyAllOptions] = useState(() => (
+    Object.fromEntries(APPLY_ALL_OPTIONS.map(item => [item.key, true]))
+  ))
 
   const [form, setForm] = useState(() => ({
     ...boundsFromPrimary(),
@@ -721,6 +735,7 @@ export default function AxisSettingsPanel({
       axesStyle: buildAxisStyle(),
       sourceAxes: axesConfig,
       layerSettings,
+      applyOptions: { ...applyAllOptions },
       scaleSettings: {
         ratio: parsedScale.scaleRatio,
         overallPercent: parsedScale.overallScalePercent,
@@ -732,7 +747,9 @@ export default function AxisSettingsPanel({
   const confirmApplyAll = () => {
     const payload = pendingApplyAll
     setPendingApplyAll(null)
-    if (payload) onApplyAll?.(payload)
+    if (payload) {
+      onApplyAll?.({ ...payload, applyOptions: { ...applyAllOptions } })
+    }
   }
 
   const xAxes = axesConfig.items.filter(isXAxis)
@@ -1326,12 +1343,59 @@ export default function AxisSettingsPanel({
         )}
       </div>
       {pendingApplyAll && (
-        <ConfirmModal
-          message={`Применить оформление (цвета, шрифты, толщины линий), структуру осей (дополнительные оси и формулы пересчёта) и масштабы (соотношение X:Y и общий масштаб) ко всем графикам списка${applyAllCount != null ? ` (${applyAllCount} шт.)` : ''}? Диапазоны и подписи первичных осей, подложка, калибровка и метаданные не изменятся. Изменения сразу сохранятся и затронут работу других пользователей.`}
-          danger
-          onConfirm={confirmApplyAll}
-          onCancel={() => setPendingApplyAll(null)}
-        />
+        <Modal
+          title="Применить ко всем графикам"
+          onClose={() => setPendingApplyAll(null)}
+          maxWidth="md"
+        >
+          <div className="space-y-3">
+            <div className="text-xs text-gray-600 dark:text-gray-300">
+              Что применить ко всем графикам списка{applyAllCount != null ? ` (${applyAllCount} шт.)` : ''}?
+            </div>
+            <div className="space-y-1.5">
+              {APPLY_ALL_OPTIONS.map(item => (
+                <label
+                  key={item.key}
+                  className="flex items-start gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={applyAllOptions[item.key] !== false}
+                    onChange={e => setApplyAllOptions(prev => ({
+                      ...prev,
+                      [item.key]: e.target.checked,
+                    }))}
+                    className="mt-0.5"
+                  />
+                  <span>{item.label}</span>
+                </label>
+              ))}
+            </div>
+            <div className="text-[11px] text-gray-500 dark:text-gray-400">
+              Диапазоны и подписи первичных осей, подложка, калибровка и метаданные не изменятся.
+              Изменения сразу сохранятся и затронут работу других пользователей.
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingApplyAll(null)}
+                className="px-4 py-2 text-sm rounded-lg border border-gray-200 dark:border-gray-700
+                  text-gray-600 dark:text-gray-400 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={confirmApplyAll}
+                disabled={!APPLY_ALL_OPTIONS.some(item => applyAllOptions[item.key] !== false)}
+                className="px-4 py-2 text-sm rounded-lg bg-blue-600 hover:bg-blue-700
+                  text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Подтвердить
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   )
