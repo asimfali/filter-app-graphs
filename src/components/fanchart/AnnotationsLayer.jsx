@@ -49,6 +49,7 @@ function AnnotationItem({
     ? (styleConfig.showLeader && annotation.show_leader !== false)
     : annotation.show_leader !== false
   const effectiveLineWidth = styleConfig?.lineWidth ?? lineWidth
+  const labelVariant = styleConfig?.labelVariant || 'shelf'
   const geometry = computeLabelGeometry({
     text,
     fontSize,
@@ -58,6 +59,7 @@ function AnnotationItem({
     anchorY: anchorSy,
     showLeader,
     measureText,
+    variant: labelVariant,
   })
   const { boxX, boxY, boxW, boxH } = geometry
 
@@ -194,6 +196,11 @@ function AnnotationItem({
         backingOpacity={styleConfig?.labelBackgroundOpacity ?? 0.95}
         showLeaderPoint={Boolean(styleConfig?.showLeaderPoint)}
         leaderPoint={styleConfig?.leaderPoint || null}
+        variant={labelVariant}
+        borderColor={styleConfig?.labelBorderColor || ''}
+        borderWidth={styleConfig?.labelBorderWidth ?? 1}
+        borderOpacity={styleConfig?.labelBorderOpacity ?? 0.35}
+        backdropBlur={styleConfig?.labelBackdropBlur ?? 4}
       />
       {/* Прозрачная область захвата для перетаскивания выноски */}
       {editable && !locked && (

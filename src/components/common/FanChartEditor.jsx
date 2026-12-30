@@ -44,6 +44,7 @@ import {
   createTextMeasurer,
   layoutLabels,
 } from '../../pages/fanchart/labelLayout'
+import { buildEfficiencyZonePolygon } from '../../pages/fanchart/efficiencyZone'
 import {
   CURVE_ANCHOR_END_MARGIN_PX,
   CURVE_ANCHOR_STEP_PX,
@@ -188,7 +189,15 @@ export default function FanChartEditor({
     () => getStyleAnnotationConfig(chartStyle),
     [chartStyle],
   )
+  const labelVariant = annotationStyle?.labelVariant || 'shelf'
   const curveLabelShowLeader = annotationStyle ? annotationStyle.showLeader !== false : true
+  const zoneConfig = chartStyle?.efficiency_zone || null
+  const zoneEnabled = Boolean(zoneConfig && zoneConfig.enabled !== false)
+  const zoneThreshold = zoneConfig?.threshold
+  const efficiencyZonePolygon = useMemo(
+    () => (zoneEnabled ? buildEfficiencyZonePolygon(curves, Number(zoneThreshold)) : null),
+    [curves, zoneEnabled, zoneThreshold],
+  )
 
   const rightMargin = useMemo(() => {
     const maxLabelLen = curves
@@ -950,6 +959,7 @@ export default function FanChartEditor({
       obstacles,
       avoidLines,
       measureText,
+      variant: labelVariant,
     })
     const itemById = new Map(items.map(item => [item.id, item]))
     const placements = []
@@ -984,7 +994,7 @@ export default function FanChartEditor({
     // Запускаем только по новому запросу из панели, не на каждое изменение данных.
   }, [layoutRequest, onLayoutApply, curves, annotations, resolvedAxes, resolvedLayerSettings,
     activeLayer, margin, innerW, innerH, width, height, getBaseCurveScales, measureText,
-    curveLabelShowLeader])
+    curveLabelShowLeader, labelVariant])
 
   const handleCurveLabelMouseDown = (e, pos) => {
     if (!onCurveLabelMove || pos.locked || traceMode || ocrPickMode || e.button !== 0) return
@@ -1249,6 +1259,20 @@ export default function FanChartEditor({
             data-chart-content="true"
             pointerEvents={traceMode && !ocrPickMode ? 'none' : undefined}
           >
+          {!traceMode && zoneConfig && zoneEnabled && efficiencyZonePolygon
+            && efficiencyZonePolygon.length >= 3 && primaryXScale && primaryYScale && (
+            <path
+              data-efficiency-zone="true"
+              d={`${efficiencyZonePolygon.map(([x, y], index) => (
+                `${index === 0 ? 'M' : 'L'}${primaryXScale(x)},${primaryYScale(y)}`
+              )).join(' ')} Z`}
+              fill={zoneConfig.fill || '#10B981'}
+              fillOpacity={Number.isFinite(Number(zoneConfig.opacity))
+                ? Number(zoneConfig.opacity)
+                : 0.12}
+              pointerEvents="none"
+            />
+          )}
           {!traceMode && (() => {
             const gs = resolvedAxes.style ?? {}
             const minorColor = gs.grid_minor_color || '#e5e7eb'
@@ -1578,6 +1602,7 @@ export default function FanChartEditor({
                 anchorY: pos.anchorSy,
                 showLeader: curveLabelShowLeader,
                 measureText,
+                variant: labelVariant,
               })
               if (
                 isViewZoomed
@@ -1616,6 +1641,11 @@ export default function FanChartEditor({
                     fontFamily={annotationStyle?.fontFamily || styleFontFamily}
                     showLeaderPoint={Boolean(annotationStyle?.showLeaderPoint)}
                     leaderPoint={annotationStyle?.leaderPoint || null}
+                    variant={labelVariant}
+                    borderColor={annotationStyle?.labelBorderColor || ''}
+                    borderWidth={annotationStyle?.labelBorderWidth ?? 1}
+                    borderOpacity={annotationStyle?.labelBorderOpacity ?? 0.35}
+                    backdropBlur={annotationStyle?.labelBackdropBlur ?? 4}
                   />
                   {canDrag && (
                     <>

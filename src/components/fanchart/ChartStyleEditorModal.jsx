@@ -13,6 +13,7 @@ import {
   STYLE_FONT_OPTIONS,
   defaultChartStyle,
   normalizeChartStyle,
+  resolveChartThemeStyle,
   serializeChartStyle,
 } from '../../pages/fanchart/stylePresets'
 import { purposeDefinitionsFromApi } from '../../pages/fanchart/purposeRegistry'
@@ -108,6 +109,21 @@ function setIn(obj, path, value) {
   return { ...obj, [head]: setIn(child, rest, value) }
 }
 
+function deleteIn(obj, path) {
+  if (!obj || typeof obj !== 'object') return obj
+  const [head, ...rest] = path
+  const next = { ...obj }
+  if (!rest.length) {
+    delete next[head]
+    return next
+  }
+  if (!next[head] || typeof next[head] !== 'object') return next
+  const child = deleteIn(next[head], rest)
+  if (child && typeof child === 'object' && Object.keys(child).length) next[head] = child
+  else delete next[head]
+  return next
+}
+
 function fieldValue(style, path) {
   let cur = style
   for (const key of path) cur = cur?.[key]
@@ -137,6 +153,7 @@ export default function ChartStyleEditorModal({
   editor,
   canWrite = false,
   onClose,
+  onPreviewStyle = null,
 }) {
   const presets = useMemo(() => editor.stylePresets || [], [editor.stylePresets])
   const purposes = useMemo(
@@ -169,6 +186,29 @@ export default function ChartStyleEditorModal({
   const [applyPurpose, setApplyPurpose] = useState('editor')
   const [confirmApplyAll, setConfirmApplyAll] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [editTheme, setEditTheme] = useState('light')
+  const viewSettings = useMemo(
+    () => resolveChartThemeStyle(draft.settings, editTheme) || {},
+    [draft.settings, editTheme],
+  )
+  const previewStyle = useMemo(() => {
+    const resolved = resolveChartThemeStyle(draft.settings, editTheme)
+    if (!resolved) return null
+    // В предпросмотре дефолт варианта подписи берётся из назначения пресета,
+    // как это сделает backend при резолве site-пресета.
+    const variant = resolved.annotations?.label_variant
+      || (draft.purpose === 'site' ? 'badge' : 'shelf')
+    return {
+      ...resolved,
+      annotations: { ...(resolved.annotations || {}), label_variant: variant },
+    }
+  }, [draft.settings, draft.purpose, editTheme])
+
+  useEffect(() => {
+    if (typeof onPreviewStyle !== 'function') return undefined
+    onPreviewStyle(previewStyle)
+    return () => onPreviewStyle(null)
+  }, [previewStyle, onPreviewStyle])
 
   // Подхватываем пресет, если он появился/обновился после reload.
   useEffect(() => {
@@ -198,7 +238,25 @@ export default function ChartStyleEditorModal({
   }
 
   const patchSettings = (path, value) => {
-    setDraft(d => ({ ...d, settings: setIn(d.settings, path, value) }))
+    setDraft(d => {
+      if (editTheme === 'dark') {
+        const currentDark = d.settings.dark && typeof d.settings.dark === 'object'
+          ? d.settings.dark
+          : {}
+        // Пустая строка у ColorField — «не переопределять», то есть удалить
+        // именно dark-отличие и показать унаследованное значение светлой темы.
+        const nextDark = value === ''
+          ? deleteIn(currentDark, path)
+          : setIn(currentDark, path, value)
+        const rest = { ...d.settings }
+        delete rest.dark
+        const settings = Object.keys(nextDark).length
+          ? { ...rest, dark: nextDark }
+          : rest
+        return { ...d, settings }
+      }
+      return { ...d, settings: setIn(d.settings, path, value) }
+    })
     setDirty(true)
     setStatus('')
   }
@@ -209,24 +267,37 @@ export default function ChartStyleEditorModal({
     setStatus('')
   }
 
+  const resetDarkTheme = () => {
+    setDraft(d => {
+      const settings = { ...d.settings }
+      delete settings.dark
+      return { ...d, settings }
+    })
+    setDirty(true)
+    setStatus('')
+  }
+
   const patchAxisOverride = (axisId, key, value) => {
     setDraft(d => {
-      const current = d.settings.axes?.per_axis?.[axisId] || {}
+      const isDark = editTheme === 'dark'
+      const root = isDark ? { ...(d.settings.dark || {}) } : { ...d.settings }
+      const current = root.axes?.per_axis?.[axisId] || {}
       const nextEntry = { ...current }
       if (value === null || value === undefined || value === '') {
         delete nextEntry[key]
       } else {
         nextEntry[key] = value
       }
-      const nextMap = { ...(d.settings.axes?.per_axis || {}) }
+      const nextMap = { ...(root.axes?.per_axis || {}) }
       if (Object.keys(nextEntry).length) nextMap[axisId] = nextEntry
       else delete nextMap[axisId]
+      const nextRoot = {
+        ...root,
+        axes: { ...(root.axes || {}), per_axis: nextMap },
+      }
       return {
         ...d,
-        settings: {
-          ...d.settings,
-          axes: { ...(d.settings.axes || {}), per_axis: nextMap },
-        },
+        settings: isDark ? { ...d.settings, dark: nextRoot } : nextRoot,
       }
     })
     setDirty(true)
@@ -236,7 +307,7 @@ export default function ChartStyleEditorModal({
   const chartAxes = editor?.axes?.items || []
   const axisOverrideIdsRaw = [...new Set([
     ...chartAxes.map(axis => axis.id).filter(Boolean),
-    ...Object.keys(draft.settings.axes?.per_axis || {}),
+    ...Object.keys(viewSettings.axes?.per_axis || {}),
   ])]
   const axisOverrideIds = axisOverrideIdsRaw.length ? axisOverrideIdsRaw : ['x', 'y']
 
@@ -568,6 +639,42 @@ export default function ChartStyleEditorModal({
           </aside>
 
           <div className="space-y-3 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-gray-200 dark:border-gray-700 p-3">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                Тема пресета
+              </span>
+              <div className="flex rounded-lg border border-gray-200 dark:border-gray-700 overflow-hidden">
+                {[['light', 'Светлая'], ['dark', 'Тёмная']].map(([code, label]) => (
+                  <button
+                    key={code}
+                    type="button"
+                    aria-pressed={editTheme === code}
+                    onClick={() => setEditTheme(code)}
+                    className={`px-3 py-1 text-xs ${editTheme === code
+                      ? 'bg-blue-600 text-white'
+                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-neutral-800'}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[10px] text-gray-500 dark:text-gray-400">
+                {editTheme === 'dark'
+                  ? 'Поля показывают эффективные значения тёмной темы; правка создаёт отличие в settings.dark, пустой цвет сбрасывает отличие.'
+                  : 'Поля редактируют светлую тему (settings без dark).'}
+              </span>
+              {draft.settings.dark && Object.keys(draft.settings.dark).length > 0 && (
+                <button
+                  type="button"
+                  onClick={resetDarkTheme}
+                  disabled={disabled}
+                  className="text-[10px] px-2 py-1 rounded-lg border border-gray-200 dark:border-gray-700
+                    text-gray-500 dark:text-gray-400 hover:border-red-300 disabled:opacity-50"
+                >
+                  Сбросить тёмные отличия
+                </button>
+              )}
+            </div>
             <Section title="Пресет">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
                 <label className="flex flex-col gap-0.5 text-[11px] text-gray-500 dark:text-gray-400 md:col-span-2">
@@ -621,7 +728,7 @@ export default function ChartStyleEditorModal({
               <div className="flex flex-wrap items-end gap-3">
                 <NumberField
                   label="Высота графика, px (0 = авто)"
-                  value={fieldValue(draft.settings, ['canvas', 'chart_height'])}
+                  value={fieldValue(viewSettings, ['canvas', 'chart_height'])}
                   min={0}
                   max={4000}
                   disabled={disabled}
@@ -629,13 +736,13 @@ export default function ChartStyleEditorModal({
                 />
                 <ColorField
                   label="Фон графика"
-                  value={fieldValue(draft.settings, ['canvas', 'background'])}
+                  value={fieldValue(viewSettings, ['canvas', 'background'])}
                   disabled={disabled}
                   onChange={v => patchSettings(['canvas', 'background'], v)}
                 />
                 <NumberField
                   label="Прозрачность фона"
-                  value={fieldValue(draft.settings, ['canvas', 'background_opacity'])}
+                  value={fieldValue(viewSettings, ['canvas', 'background_opacity'])}
                   min={0}
                   max={1}
                   step="0.05"
@@ -644,13 +751,13 @@ export default function ChartStyleEditorModal({
                 />
                 <ColorField
                   label="Фон экспорта"
-                  value={fieldValue(draft.settings, ['export', 'background'])}
+                  value={fieldValue(viewSettings, ['export', 'background'])}
                   disabled={disabled}
                   onChange={v => patchSettings(['export', 'background'], v)}
                 />
                 <NumberField
                   label="Отступ экспорта, px"
-                  value={fieldValue(draft.settings, ['export', 'padding'])}
+                  value={fieldValue(viewSettings, ['export', 'padding'])}
                   min={0}
                   max={200}
                   disabled={disabled}
@@ -658,7 +765,7 @@ export default function ChartStyleEditorModal({
                 />
                 <NumberField
                   label="DPI печати"
-                  value={fieldValue(draft.settings, ['export', 'dpi'])}
+                  value={fieldValue(viewSettings, ['export', 'dpi'])}
                   min={72}
                   max={1200}
                   disabled={disabled}
@@ -673,7 +780,7 @@ export default function ChartStyleEditorModal({
                   Шрифт графика
                   <input
                     list="chart-style-font-options"
-                    value={fieldValue(draft.settings, ['typography', 'font_family']) ?? ''}
+                    value={fieldValue(viewSettings, ['typography', 'font_family']) ?? ''}
                     disabled={disabled}
                     onChange={e => patchSettings(['typography', 'font_family'], e.target.value)}
                     className="text-xs rounded border border-gray-200 dark:border-gray-700
@@ -687,7 +794,7 @@ export default function ChartStyleEditorModal({
                 </label>
                 <NumberField
                   label="Подпись оси, px"
-                  value={fieldValue(draft.settings, ['typography', 'axis_label_size'])}
+                  value={fieldValue(viewSettings, ['typography', 'axis_label_size'])}
                   min={5}
                   max={72}
                   disabled={disabled}
@@ -695,7 +802,7 @@ export default function ChartStyleEditorModal({
                 />
                 <NumberField
                   label="Тики, px"
-                  value={fieldValue(draft.settings, ['typography', 'tick_font_size'])}
+                  value={fieldValue(viewSettings, ['typography', 'tick_font_size'])}
                   min={5}
                   max={72}
                   disabled={disabled}
@@ -703,7 +810,7 @@ export default function ChartStyleEditorModal({
                 />
                 <NumberField
                   label="Метки кривых, px"
-                  value={fieldValue(draft.settings, ['typography', 'curve_label_size'])}
+                  value={fieldValue(viewSettings, ['typography', 'curve_label_size'])}
                   min={5}
                   max={72}
                   disabled={disabled}
@@ -711,7 +818,7 @@ export default function ChartStyleEditorModal({
                 />
                 <NumberField
                   label="Выноски, px"
-                  value={fieldValue(draft.settings, ['typography', 'annotation_font_size'])}
+                  value={fieldValue(viewSettings, ['typography', 'annotation_font_size'])}
                   min={5}
                   max={72}
                   disabled={disabled}
@@ -724,7 +831,7 @@ export default function ChartStyleEditorModal({
               <div className="flex flex-wrap items-end gap-3">
                 <NumberField
                   label="Толщина оси"
-                  value={fieldValue(draft.settings, ['axes', 'line_width'])}
+                  value={fieldValue(viewSettings, ['axes', 'line_width'])}
                   min={0.2}
                   max={12}
                   disabled={disabled}
@@ -732,7 +839,7 @@ export default function ChartStyleEditorModal({
                 />
                 <NumberField
                   label="Длина тика"
-                  value={fieldValue(draft.settings, ['axes', 'tick_size'])}
+                  value={fieldValue(viewSettings, ['axes', 'tick_size'])}
                   min={0}
                   max={40}
                   disabled={disabled}
@@ -740,7 +847,7 @@ export default function ChartStyleEditorModal({
                 />
                 <NumberField
                   label="Толщина тика"
-                  value={fieldValue(draft.settings, ['axes', 'tick_width'])}
+                  value={fieldValue(viewSettings, ['axes', 'tick_width'])}
                   min={0.1}
                   max={12}
                   disabled={disabled}
@@ -748,13 +855,13 @@ export default function ChartStyleEditorModal({
                 />
                 <CheckField
                   label="Промежуточная сетка (тики)"
-                  checked={fieldValue(draft.settings, ['axes', 'show_minor_ticks']) !== false}
+                  checked={fieldValue(viewSettings, ['axes', 'show_minor_ticks']) !== false}
                   disabled={disabled}
                   onChange={v => patchSettings(['axes', 'show_minor_ticks'], v)}
                 />
                 <NumberField
                   label="Длина промежуточного тика, px"
-                  value={fieldValue(draft.settings, ['axes', 'minor_tick_size'])}
+                  value={fieldValue(viewSettings, ['axes', 'minor_tick_size'])}
                   min={0}
                   max={40}
                   disabled={disabled}
@@ -762,7 +869,7 @@ export default function ChartStyleEditorModal({
                 />
                 <NumberField
                   label="Расстояние между осями X, px"
-                  value={fieldValue(draft.settings, ['axes', 'axis_spacing_x'])}
+                  value={fieldValue(viewSettings, ['axes', 'axis_spacing_x'])}
                   min={0}
                   max={500}
                   disabled={disabled}
@@ -770,7 +877,7 @@ export default function ChartStyleEditorModal({
                 />
                 <NumberField
                   label="Расстояние между осями Y, px"
-                  value={fieldValue(draft.settings, ['axes', 'axis_spacing_y'])}
+                  value={fieldValue(viewSettings, ['axes', 'axis_spacing_y'])}
                   min={0}
                   max={500}
                   disabled={disabled}
@@ -778,13 +885,13 @@ export default function ChartStyleEditorModal({
                 />
                 <CheckField
                   label="Стрелки осей"
-                  checked={fieldValue(draft.settings, ['axes', 'show_arrows'])}
+                  checked={fieldValue(viewSettings, ['axes', 'show_arrows'])}
                   disabled={disabled}
                   onChange={v => patchSettings(['axes', 'show_arrows'], v)}
                 />
                 <NumberField
                   label="Длина стрелки"
-                  value={fieldValue(draft.settings, ['axes', 'arrow_length'])}
+                  value={fieldValue(viewSettings, ['axes', 'arrow_length'])}
                   min={0}
                   max={40}
                   disabled={disabled}
@@ -792,7 +899,7 @@ export default function ChartStyleEditorModal({
                 />
                 <NumberField
                   label="Ширина стрелки"
-                  value={fieldValue(draft.settings, ['axes', 'arrow_width'])}
+                  value={fieldValue(viewSettings, ['axes', 'arrow_width'])}
                   min={0}
                   max={40}
                   disabled={disabled}
@@ -800,19 +907,19 @@ export default function ChartStyleEditorModal({
                 />
                 <ColorField
                   label="Цвет осей"
-                  value={fieldValue(draft.settings, ['axes', 'color'])}
+                  value={fieldValue(viewSettings, ['axes', 'color'])}
                   disabled={disabled}
                   onChange={v => patchSettings(['axes', 'color'], v)}
                 />
                 <ColorField
                   label="Цвет подписей"
-                  value={fieldValue(draft.settings, ['axes', 'label_color'])}
+                  value={fieldValue(viewSettings, ['axes', 'label_color'])}
                   disabled={disabled}
                   onChange={v => patchSettings(['axes', 'label_color'], v)}
                 />
                 <ColorField
                   label="Цвет тиков"
-                  value={fieldValue(draft.settings, ['axes', 'tick_color'])}
+                  value={fieldValue(viewSettings, ['axes', 'tick_color'])}
                   disabled={disabled}
                   onChange={v => patchSettings(['axes', 'tick_color'], v)}
                 />
@@ -824,7 +931,7 @@ export default function ChartStyleEditorModal({
                 </div>
                 {axisOverrideIds.map(axisId => {
                   const axisDef = chartAxes.find(axis => axis.id === axisId)
-                  const ov = draft.settings.axes?.per_axis?.[axisId] || {}
+                  const ov = viewSettings.axes?.per_axis?.[axisId] || {}
                   const axisLabelText = axisDef?.label || ''
                   const axisTempText = axisDef?.temperature != null
                     && Number.isFinite(Number(axisDef.temperature))
@@ -995,7 +1102,7 @@ export default function ChartStyleEditorModal({
               <div className="flex flex-wrap items-end gap-3">
                 <NumberField
                   label="Основные, толщина"
-                  value={fieldValue(draft.settings, ['grid', 'major_width'])}
+                  value={fieldValue(viewSettings, ['grid', 'major_width'])}
                   min={0.1}
                   max={12}
                   disabled={disabled}
@@ -1003,7 +1110,7 @@ export default function ChartStyleEditorModal({
                 />
                 <NumberField
                   label="Промежуточная сетка, толщина"
-                  value={fieldValue(draft.settings, ['grid', 'minor_width'])}
+                  value={fieldValue(viewSettings, ['grid', 'minor_width'])}
                   min={0.1}
                   max={12}
                   disabled={disabled}
@@ -1011,19 +1118,19 @@ export default function ChartStyleEditorModal({
                 />
                 <ColorField
                   label="Цвет основных"
-                  value={fieldValue(draft.settings, ['grid', 'color'])}
+                  value={fieldValue(viewSettings, ['grid', 'color'])}
                   disabled={disabled}
                   onChange={v => patchSettings(['grid', 'color'], v)}
                 />
                 <ColorField
                   label="Цвет промежуточной сетки"
-                  value={fieldValue(draft.settings, ['grid', 'minor_color'])}
+                  value={fieldValue(viewSettings, ['grid', 'minor_color'])}
                   disabled={disabled}
                   onChange={v => patchSettings(['grid', 'minor_color'], v)}
                 />
                 <NumberField
                   label="Прозрачность"
-                  value={fieldValue(draft.settings, ['grid', 'opacity'])}
+                  value={fieldValue(viewSettings, ['grid', 'opacity'])}
                   min={0}
                   max={1}
                   step="0.05"
@@ -1032,14 +1139,14 @@ export default function ChartStyleEditorModal({
                 />
                 <CheckField
                   label="Показывать промежуточную сетку"
-                  checked={fieldValue(draft.settings, ['grid', 'show_minor_grid']) !== false}
+                  checked={fieldValue(viewSettings, ['grid', 'show_minor_grid']) !== false}
                   disabled={disabled}
                   onChange={v => patchSettings(['grid', 'show_minor_grid'], v)}
                 />
                 <label className="flex flex-col gap-0.5 text-[11px] text-gray-500 dark:text-gray-400">
                   Вид линий сетки
                   <select
-                    value={fieldValue(draft.settings, ['grid', 'line_type'])}
+                    value={fieldValue(viewSettings, ['grid', 'line_type'])}
                     disabled={disabled}
                     onChange={e => patchSettings(['grid', 'line_type'], e.target.value)}
                     className="text-xs rounded border border-gray-200 dark:border-gray-700
@@ -1053,7 +1160,7 @@ export default function ChartStyleEditorModal({
                 <label className="flex flex-col gap-0.5 text-[11px] text-gray-500 dark:text-gray-400">
                   Основные
                   <select
-                    value={fieldValue(draft.settings, ['grid', 'major_line_type']) ?? ''}
+                    value={fieldValue(viewSettings, ['grid', 'major_line_type']) ?? ''}
                     disabled={disabled}
                     onChange={e => patchSettings(['grid', 'major_line_type'], e.target.value || null)}
                     className="text-xs rounded border border-gray-200 dark:border-gray-700
@@ -1068,7 +1175,7 @@ export default function ChartStyleEditorModal({
                 <label className="flex flex-col gap-0.5 text-[11px] text-gray-500 dark:text-gray-400">
                   Дополнительные
                   <select
-                    value={fieldValue(draft.settings, ['grid', 'minor_line_type']) ?? ''}
+                    value={fieldValue(viewSettings, ['grid', 'minor_line_type']) ?? ''}
                     disabled={disabled}
                     onChange={e => patchSettings(['grid', 'minor_line_type'], e.target.value || null)}
                     className="text-xs rounded border border-gray-200 dark:border-gray-700
@@ -1086,10 +1193,10 @@ export default function ChartStyleEditorModal({
             <Section title="Слои">
               <div className="space-y-2">
                 {[...new Set([
-                  ...(draft.settings.layers?.order || []).filter(code => getLayerOrder().includes(code)),
+                  ...(viewSettings.layers?.order || []).filter(code => getLayerOrder().includes(code)),
                   ...getLayerOrder(),
                 ])].map((type, idx, order) => {
-                  const cfg = draft.settings.layers?.layers?.[type] || {}
+                  const cfg = viewSettings.layers?.layers?.[type] || {}
                   const moveLayer = (dir) => {
                     const nextIdx = idx + dir
                     if (nextIdx < 0 || nextIdx >= order.length) return
@@ -1144,13 +1251,13 @@ export default function ChartStyleEditorModal({
 
             <Section title="Выноски">
               <div className="flex flex-wrap items-end gap-3">
-                <CheckField label="Пользовательские выноски" checked={fieldValue(draft.settings, ['annotations', 'show_annotations'])}
+                <CheckField label="Пользовательские выноски" checked={fieldValue(viewSettings, ['annotations', 'show_annotations'])}
                   disabled={disabled} onChange={v => patchSettings(['annotations', 'show_annotations'], v)} />
-                <CheckField label="Подписи кривых (n=…)" checked={fieldValue(draft.settings, ['annotations', 'show_curve_labels'])}
+                <CheckField label="Подписи кривых (n=…)" checked={fieldValue(viewSettings, ['annotations', 'show_curve_labels'])}
                   disabled={disabled} onChange={v => patchSettings(['annotations', 'show_curve_labels'], v)} />
-                <CheckField label="Линии-выноски (лидеры)" checked={fieldValue(draft.settings, ['annotations', 'show_leader'])}
+                <CheckField label="Линии-выноски (лидеры)" checked={fieldValue(viewSettings, ['annotations', 'show_leader'])}
                   disabled={disabled} onChange={v => patchSettings(['annotations', 'show_leader'], v)} />
-                <CheckField label="Точка на конце выноски" checked={fieldValue(draft.settings, ['annotations', 'show_leader_point'])}
+                <CheckField label="Точка на конце выноски" checked={fieldValue(viewSettings, ['annotations', 'show_leader_point'])}
                   disabled={disabled} onChange={v => patchSettings(['annotations', 'show_leader_point'], v)} />
                 <div className="w-full text-[10px] text-gray-400">
                   «Пользовательские выноски» — ручные подписи-выноски, «Подписи кривых» — автоматические метки
@@ -1159,7 +1266,7 @@ export default function ChartStyleEditorModal({
                 <label className="flex flex-col gap-0.5 text-[11px] text-gray-500 dark:text-gray-400">
                   Форма точки
                   <select
-                    value={fieldValue(draft.settings, ['annotations', 'leader_point', 'shape']) || 'circle'}
+                    value={fieldValue(viewSettings, ['annotations', 'leader_point', 'shape']) || 'circle'}
                     disabled={disabled}
                     onChange={e => patchSettings(['annotations', 'leader_point', 'shape'], e.target.value)}
                     className="text-xs rounded border border-gray-200 dark:border-gray-700
@@ -1170,24 +1277,94 @@ export default function ChartStyleEditorModal({
                     ))}
                   </select>
                 </label>
-                <NumberField label="Размер точки" value={fieldValue(draft.settings, ['annotations', 'leader_point', 'size'])}
+                <NumberField label="Размер точки" value={fieldValue(viewSettings, ['annotations', 'leader_point', 'size'])}
                   min={0} max={20} disabled={disabled}
                   onChange={v => patchSettings(['annotations', 'leader_point', 'size'], Number(v))} />
-                <ColorField label="Цвет точки" value={fieldValue(draft.settings, ['annotations', 'leader_point', 'color'])}
+                <ColorField label="Цвет точки" value={fieldValue(viewSettings, ['annotations', 'leader_point', 'color'])}
                   disabled={disabled} onChange={v => patchSettings(['annotations', 'leader_point', 'color'], v)} />
-                <ColorField label="Цвет выносок" value={fieldValue(draft.settings, ['annotations', 'color'])}
+                <ColorField label="Цвет выносок" value={fieldValue(viewSettings, ['annotations', 'color'])}
                   disabled={disabled} onChange={v => patchSettings(['annotations', 'color'], v)} />
-                <NumberField label="Шрифт выносок" value={fieldValue(draft.settings, ['annotations', 'font_size'])}
+                <NumberField label="Шрифт выносок" value={fieldValue(viewSettings, ['annotations', 'font_size'])}
                   min={5} max={72} disabled={disabled}
                   onChange={v => patchSettings(['annotations', 'font_size'], Number(v))} />
-                <NumberField label="Толщина линии" value={fieldValue(draft.settings, ['annotations', 'line_width'])}
+                <NumberField label="Толщина линии" value={fieldValue(viewSettings, ['annotations', 'line_width'])}
                   min={0.1} max={12} disabled={disabled}
                   onChange={v => patchSettings(['annotations', 'line_width'], Number(v))} />
-                <ColorField label="Фон подписи" value={fieldValue(draft.settings, ['annotations', 'label_background'])}
+                <ColorField label="Фон подписи" value={fieldValue(viewSettings, ['annotations', 'label_background'])}
                   disabled={disabled} onChange={v => patchSettings(['annotations', 'label_background'], v)} />
-                <NumberField label="Прозрачность фона" value={fieldValue(draft.settings, ['annotations', 'label_background_opacity'])}
+                <NumberField label="Прозрачность фона" value={fieldValue(viewSettings, ['annotations', 'label_background_opacity'])}
                   min={0} max={1} step="0.05" disabled={disabled}
                   onChange={v => patchSettings(['annotations', 'label_background_opacity'], Number(v))} />
+                <label className="flex flex-col gap-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                  Вариант подписи
+                  <select
+                    value={fieldValue(viewSettings, ['annotations', 'label_variant'])
+                      || (draft.purpose === 'site' ? 'badge' : 'shelf')}
+                    disabled={disabled}
+                    onChange={e => patchSettings(['annotations', 'label_variant'], e.target.value)}
+                    className="text-xs rounded border border-gray-200 dark:border-gray-700
+                      bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1"
+                  >
+                    <option value="shelf">Полка (shelf)</option>
+                    <option value="badge">Плашка (badge)</option>
+                  </select>
+                </label>
+                <ColorField label="Рамка плашки" value={fieldValue(viewSettings, ['annotations', 'label_border_color'])}
+                  disabled={disabled} onChange={v => patchSettings(['annotations', 'label_border_color'], v)} />
+                <NumberField label="Толщина рамки" value={fieldValue(viewSettings, ['annotations', 'label_border_width'])}
+                  min={0} max={10} disabled={disabled}
+                  onChange={v => patchSettings(['annotations', 'label_border_width'], Number(v))} />
+                <NumberField label="Прозрачность рамки" value={fieldValue(viewSettings, ['annotations', 'label_border_opacity'])}
+                  min={0} max={1} step="0.05" disabled={disabled}
+                  onChange={v => patchSettings(['annotations', 'label_border_opacity'], Number(v))} />
+                <NumberField label="Размытие фона плашки" value={fieldValue(viewSettings, ['annotations', 'label_backdrop_blur'])}
+                  min={0} max={20} disabled={disabled}
+                  onChange={v => patchSettings(['annotations', 'label_backdrop_blur'], Number(v))} />
+                <div className="w-full text-[10px] text-gray-400">
+                  «Полка» — прежняя выноска с горизонтальной полкой; «плашка» — скруглённая
+                  подложка с рамкой и backdrop-filter без полки. Для site-пресета по умолчанию
+                  используется badge, для editor/print — shelf.
+                </div>
+              </div>
+            </Section>
+
+            <Section title="Зона КПД">
+              <div className="flex flex-wrap items-end gap-3">
+                <CheckField
+                  label="Показывать зону КПД"
+                  checked={fieldValue(viewSettings, ['efficiency_zone', 'enabled']) !== false}
+                  disabled={disabled}
+                  onChange={v => patchSettings(['efficiency_zone', 'enabled'], v)}
+                />
+                <NumberField
+                  label="Порог η (0…1)"
+                  value={fieldValue(viewSettings, ['efficiency_zone', 'threshold'])}
+                  min={0}
+                  max={1}
+                  step="0.01"
+                  disabled={disabled}
+                  onChange={v => patchSettings(['efficiency_zone', 'threshold'], Number(v))}
+                />
+                <ColorField
+                  label="Цвет заливки"
+                  value={fieldValue(viewSettings, ['efficiency_zone', 'fill'])}
+                  disabled={disabled}
+                  onChange={v => patchSettings(['efficiency_zone', 'fill'], v)}
+                />
+                <NumberField
+                  label="Прозрачность заливки"
+                  value={fieldValue(viewSettings, ['efficiency_zone', 'opacity'])}
+                  min={0}
+                  max={1}
+                  step="0.05"
+                  disabled={disabled}
+                  onChange={v => patchSettings(['efficiency_zone', 'opacity'], Number(v))}
+                />
+                <div className="w-full text-[10px] text-gray-400">
+                  Заливка — выпуклая оболочка точек кривых EFFICIENCY с η ≥ порога в координатах
+                  данных primary X/Y. При пороге между подписанными контурами берутся только
+                  контуры с η ≥ порога; полигон не хранится в пресете.
+                </div>
               </div>
             </Section>
           </div>

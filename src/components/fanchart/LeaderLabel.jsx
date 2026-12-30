@@ -1,6 +1,6 @@
 /* eslint-disable react/prop-types */
 import CurveLabelText from './CurveLabelText'
-import { computeLabelGeometry } from '../../pages/fanchart/labelLayout'
+import { BADGE_CORNER_RADIUS, computeLabelGeometry } from '../../pages/fanchart/labelLayout'
 
 // Общая отрисовка подписи/выноски: белая подложка, текст и линия-выноска
 // с горизонтальной полкой. Геометрию можно передать снаружи, чтобы
@@ -23,6 +23,11 @@ export default function LeaderLabel({
   fontFamily = '',
   showLeaderPoint = false,
   leaderPoint = null,
+  variant = 'shelf',
+  borderColor = '',
+  borderWidth = 1,
+  borderOpacity = 0.35,
+  backdropBlur = 4,
 }) {
   const strokeWidth = Number.isFinite(Number(lineWidth)) && Number(lineWidth) > 0
     ? Number(lineWidth)
@@ -36,8 +41,20 @@ export default function LeaderLabel({
     anchorY,
     showLeader,
     measureText,
+    variant,
   })
+  const isBadge = variant === 'badge'
   const fill = textColor ?? color
+  const badgeStrokeColor = borderColor || color
+  const badgeStrokeWidth = Number.isFinite(Number(borderWidth))
+    ? Math.max(0, Math.min(10, Number(borderWidth)))
+    : 1
+  const badgeStrokeOpacity = Number.isFinite(Number(borderOpacity))
+    ? Math.max(0, Math.min(1, Number(borderOpacity)))
+    : 0.35
+  const badgeBlur = Number.isFinite(Number(backdropBlur))
+    ? Math.max(0, Math.min(20, Number(backdropBlur)))
+    : 4
   const pointSize = Number.isFinite(Number(leaderPoint?.size))
     ? Math.max(0, Number(leaderPoint.size))
     : 3
@@ -95,11 +112,21 @@ export default function LeaderLabel({
         y={geom.boxY}
         width={geom.boxW}
         height={geom.boxH}
-        rx={2}
+        rx={isBadge ? BADGE_CORNER_RADIUS : 2}
         fill={backingFill}
         opacity={backingOpacity}
+        {...(isBadge ? {
+          stroke: badgeStrokeColor,
+          strokeWidth: badgeStrokeWidth,
+          strokeOpacity: badgeStrokeOpacity,
+        } : {})}
+        style={isBadge && badgeBlur > 0 ? {
+          backdropFilter: `blur(${badgeBlur}px)`,
+          WebkitBackdropFilter: `blur(${badgeBlur}px)`,
+        } : undefined}
+        data-label-variant={variant}
       />
-      {showLeader && geom.shelf && (
+      {!isBadge && showLeader && geom.shelf && (
         <line
           data-leader-shelf="true"
           x1={geom.shelf.x1}
@@ -114,10 +141,10 @@ export default function LeaderLabel({
       {showPoint && pointEl}
       <text
         x={geom.labelX}
-        y={geom.labelY}
+        y={geom.textBaselineY ?? geom.labelY}
         fontSize={fontSize}
         fill={fill}
-        dominantBaseline="middle"
+        dominantBaseline={geom.dominantBaseline ?? 'middle'}
         pointerEvents="none"
         style={fontFamily ? { fontFamily } : undefined}
         className={fontFamily ? undefined : 'font-gost'}

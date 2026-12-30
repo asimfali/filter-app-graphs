@@ -38,6 +38,7 @@ export const GRID_LINE_DASHARRAYS = {
 }
 
 export const ANNOTATION_POINT_SHAPES = ['circle', 'square', 'diamond']
+export const ANNOTATION_LABEL_VARIANTS = ['shelf', 'badge']
 
 function styleLayerDefaults() {
   const layers = {}
@@ -140,6 +141,16 @@ export function defaultChartStyle() {
       line_width: 0.75,
       label_background: '#ffffff',
       label_background_opacity: 0.95,
+      label_border_color: '',
+      label_border_width: 1,
+      label_border_opacity: 0.35,
+      label_backdrop_blur: 4,
+    },
+    efficiency_zone: {
+      enabled: true,
+      threshold: 0.75,
+      fill: '#10B981',
+      opacity: 0.12,
     },
     export: {
       background: '#ffffff',
@@ -161,6 +172,57 @@ function bool(value, fallback) {
 
 function color(value, fallback) {
   return typeof value === 'string' ? value : fallback
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function sameStyleValue(a, b) {
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    return a.every((item, index) => sameStyleValue(item, b[index]))
+  }
+  if (isPlainObject(a) || isPlainObject(b)) {
+    if (!isPlainObject(a) || !isPlainObject(b)) return false
+    const keysA = Object.keys(a)
+    const keysB = Object.keys(b)
+    if (keysA.length !== keysB.length) return false
+    return keysA.every(key => sameStyleValue(a[key], b[key]))
+  }
+  return Object.is(a, b)
+}
+
+// Рекурсивный мерж объекта-переопределения (тема dark) поверх базовой темы.
+// Массивы заменяются целиком, вложенные объекты мержатся по ключам.
+export function mergeChartStyleOverrides(base, override) {
+  if (!isPlainObject(override)) return override === undefined ? base : override
+  const out = isPlainObject(base) ? { ...base } : {}
+  for (const [key, value] of Object.entries(override)) {
+    if (value === undefined) continue
+    out[key] = isPlainObject(value) && isPlainObject(out[key])
+      ? mergeChartStyleOverrides(out[key], value)
+      : value
+  }
+  return out
+}
+
+// Разница между полной темой и светлой базой: только изменённые поля,
+// массивы уходят целиком (их нельзя мержить по индексам).
+function styleOverridesDiff(base, next) {
+  if (!isPlainObject(next) || !isPlainObject(base)) return next
+  const out = {}
+  for (const [key, value] of Object.entries(next)) {
+    if (key === 'dark') continue
+    const baseValue = base[key]
+    if (isPlainObject(value) && isPlainObject(baseValue)) {
+      const diff = styleOverridesDiff(baseValue, value)
+      if (isPlainObject(diff) && Object.keys(diff).length) out[key] = diff
+    } else if (!sameStyleValue(baseValue, value)) {
+      out[key] = value
+    }
+  }
+  return out
 }
 
 function lineType(value, fallback) {
@@ -225,9 +287,11 @@ function normalizePerAxis(raw) {
 
 // Приводит произвольный settings пресета к полной схеме v1.
 // Используется в редакторе стилей и при рендере сохранённых пресетов.
-export function normalizeChartStyle(raw) {
+function normalizeBaseChartStyle(raw) {
   const base = defaultChartStyle()
   const src = raw && typeof raw === 'object' ? raw : {}
+  const srcRest = { ...src }
+  delete srcRest.dark
   const canvasSrc = src.canvas && typeof src.canvas === 'object' ? src.canvas : {}
   const typoSrc = src.typography && typeof src.typography === 'object' ? src.typography : {}
   const axesSrc = { ...(src.axes && typeof src.axes === 'object' ? src.axes : {}) }
@@ -243,6 +307,9 @@ export function normalizeChartStyle(raw) {
     ? annSrc.leader_point
     : {}
   const exportSrc = src.export && typeof src.export === 'object' ? src.export : {}
+  const zoneSrc = src.efficiency_zone && typeof src.efficiency_zone === 'object'
+    ? src.efficiency_zone
+    : {}
 
   const layers = styleLayerDefaults()
   const rawLayers = layersSrc.layers && typeof layersSrc.layers === 'object' ? layersSrc.layers : {}
@@ -286,7 +353,7 @@ export function normalizeChartStyle(raw) {
   const gridLineType = lineType(gridSrc.line_type, base.grid.line_type)
 
   return {
-    ...src,
+    ...srcRest,
     version: 1,
     canvas: {
       ...canvasSrc,
@@ -365,6 +432,34 @@ export function normalizeChartStyle(raw) {
         0,
         1,
       ),
+      label_border_color: color(
+        annSrc.label_border_color,
+        base.annotations.label_border_color,
+      ),
+      label_border_width: num(
+        annSrc.label_border_width,
+        base.annotations.label_border_width,
+        0,
+        10,
+      ),
+      label_border_opacity: num(
+        annSrc.label_border_opacity,
+        base.annotations.label_border_opacity,
+        0,
+        1,
+      ),
+      label_backdrop_blur: num(
+        annSrc.label_backdrop_blur,
+        base.annotations.label_backdrop_blur,
+        0,
+        20,
+      ),
+    },
+    efficiency_zone: {
+      enabled: bool(zoneSrc.enabled, base.efficiency_zone.enabled),
+      threshold: num(zoneSrc.threshold, base.efficiency_zone.threshold, 0, 1),
+      fill: color(zoneSrc.fill, base.efficiency_zone.fill),
+      opacity: num(zoneSrc.opacity, base.efficiency_zone.opacity, 0, 1),
     },
     export: {
       ...exportSrc,
@@ -373,6 +468,35 @@ export function normalizeChartStyle(raw) {
       dpi: num(exportSrc.dpi, base.export.dpi, 72, 1200),
     },
   }
+}
+
+// Приводит settings пресета к полной светлой схеме и, если задана, к
+// dark-теме. В dark храним только отличия от светлой, поэтому после
+// нормализации обеих тем сохраняем разницу (массивы — целиком).
+export function normalizeChartStyle(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {}
+  const light = normalizeBaseChartStyle(src)
+  if (!ANNOTATION_LABEL_VARIANTS.includes(light.annotations.label_variant)) {
+    delete light.annotations.label_variant
+  }
+  const darkRaw = src.dark
+  if (!isPlainObject(darkRaw) || !Object.keys(darkRaw).length) return light
+  // Некорректный label_variant в dark игнорируем: он не должен перетирать
+  // валидное значение из светлой темы или попадать в сохранённые отличия.
+  let darkOverride = darkRaw
+  if (isPlainObject(darkRaw.annotations)
+    && !ANNOTATION_LABEL_VARIANTS.includes(darkRaw.annotations.label_variant)) {
+    const annotations = { ...darkRaw.annotations }
+    delete annotations.label_variant
+    darkOverride = { ...darkRaw, annotations }
+  }
+  const darkFull = normalizeBaseChartStyle(mergeChartStyleOverrides(light, darkOverride))
+  if (!ANNOTATION_LABEL_VARIANTS.includes(darkFull.annotations.label_variant)) {
+    delete darkFull.annotations.label_variant
+  }
+  const dark = styleOverridesDiff(light, darkFull)
+  if (!isPlainObject(dark) || !Object.keys(dark).length) return light
+  return { ...light, dark }
 }
 
 // Пресет и стиль для назначения: link(purpose) -> link(universal) -> null.
@@ -480,10 +604,13 @@ export function applyStyleToLayers(baseLayerSettings, style) {
   return { order, layers }
 }
 
-export function getStyleAnnotationConfig(style) {
+export function getStyleAnnotationConfig(style, purpose = 'editor') {
   if (!style) return null
   const ann = style.annotations || {}
   const point = ann.leader_point || {}
+  const labelVariant = ANNOTATION_LABEL_VARIANTS.includes(ann.label_variant)
+    ? ann.label_variant
+    : (purpose === 'site' ? 'badge' : 'shelf')
   return {
     showAnnotations: ann.show_annotations !== false,
     showCurveLabels: ann.show_curve_labels !== false,
@@ -500,6 +627,11 @@ export function getStyleAnnotationConfig(style) {
     fontFamily: style.typography?.font_family || DEFAULT_FONT_FAMILY,
     labelBackground: ann.label_background || '#ffffff',
     labelBackgroundOpacity: num(ann.label_background_opacity, 0.95, 0, 1),
+    labelVariant,
+    labelBorderColor: typeof ann.label_border_color === 'string' ? ann.label_border_color : '',
+    labelBorderWidth: num(ann.label_border_width, 1, 0, 10),
+    labelBorderOpacity: num(ann.label_border_opacity, 0.35, 0, 1),
+    labelBackdropBlur: num(ann.label_backdrop_blur, 4, 0, 20),
   }
 }
 
@@ -510,6 +642,18 @@ export function getStyleFontFamily(style) {
 export function getStyleChartHeight(style) {
   const h = Number(style?.canvas?.chart_height)
   return Number.isFinite(h) && h > 0 ? h : null
+}
+
+// Эффективный стиль темы: light — normalized settings без dark, dark —
+// рекурсивный мерж light + settings.dark. Для детерминированного результата
+// нормализуем вход (в редакторе сюда приходит ещё не сохранённый draft).
+export function resolveChartThemeStyle(style, theme = 'light') {
+  if (!style) return null
+  const normalized = normalizeChartStyle(style)
+  const light = { ...normalized }
+  delete light.dark
+  if (theme !== 'dark' || !isPlainObject(normalized.dark)) return light
+  return mergeChartStyleOverrides(light, normalized.dark)
 }
 
 export function styleLineDasharray(lineType) {
