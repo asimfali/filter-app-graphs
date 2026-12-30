@@ -42,9 +42,10 @@ describe('FanChartEditor — рендер', () => {
     });
 
     it('подписи осей и метка кривой рендерятся', () => {
-        const { getByText } = setup({ xLabel: 'Q, тыс.м³/ч', yLabel: 'Pv, Па' });
-        expect(getByText('Q, тыс.м³/ч')).toBeInTheDocument();
-        expect(getByText('Pv, Па')).toBeInTheDocument();
+        const { container, getByText } = setup({ xLabel: 'Q, тыс.м³/ч', yLabel: 'Pv, Па' });
+        const texts = [...container.querySelectorAll('text')].map(el => el.textContent);
+        expect(texts).toContain('Q, тыс.м³/ч');
+        expect(texts).toContain('Pv, Па');
         expect(getByText('n=2750')).toBeInTheDocument();
     });
 
@@ -138,7 +139,7 @@ describe('FanChartEditor — клики', () => {
 describe('FanChartEditor — drag точки', () => {
     it('drag точки вызывает onChange с обновлёнными координатами, показывает и прячет tooltip', () => {
         const onChange = vi.fn();
-        const { container, queryByText } = setup({ onChange });
+        const { container } = setup({ onChange });
         const circle = container.querySelectorAll('circle')[0];
 
         fireEvent.mouseDown(circle, { clientX: 100, clientY: 100 });
@@ -148,10 +149,18 @@ describe('FanChartEditor — drag точки', () => {
         const updated = onChange.mock.calls[0][0];
         // первая точка первой кривой сдвинулась (x/y изменились относительно исходных 0.5/200)
         expect(updated[0].points[0]).not.toEqual(curve1.points[0]);
-        expect(queryByText(/Q=.*Pv=.*Па/)).toBeInTheDocument();
+        const tooltipText = () => (
+            [...container.querySelectorAll('text')]
+                .find(el => /Q=.*Pv=.*Па/.test(el.textContent))
+        );
+        const tooltip = tooltipText();
+        expect(tooltip).toBeTruthy();
+        // Pv в тултипе тоже разбит на нижний индекс.
+        expect([...tooltip.querySelectorAll('tspan')]
+            .some(el => el.textContent === 'v' && Number(el.getAttribute('dy')) > 0)).toBe(true);
 
         fireEvent.mouseUp(window);
-        expect(queryByText(/Q=.*Pv=.*Па/)).not.toBeInTheDocument();
+        expect(tooltipText()).toBeUndefined();
     });
 
     it('drag не затрагивает другие точки/кривые', () => {

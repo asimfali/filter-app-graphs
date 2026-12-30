@@ -1,9 +1,14 @@
-import { describe, it, expect, beforeEach } from 'vitest'
-import { prepareSvgClone, safeExportFileName } from '../exportChart'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { buildExportSvg, exportChartSvg, prepareSvgClone, safeExportFileName } from '../exportChart'
 
 describe('exportChart', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   it('готовит чистый SVG: убирает служебные элементы, восстанавливает opacity, добавляет фон и viewBox', () => {
@@ -32,5 +37,46 @@ describe('exportChart', () => {
     expect(safeExportFileName('a/b:c?')).toBe('a_b_c_')
     expect(safeExportFileName('   ', 'graph')).toBe('graph')
     expect(safeExportFileName(null)).toBe('graph')
+  })
+
+  it('buildExportSvg сохраняет tspan нижних индексов с dy и fontSize', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    document.body.innerHTML = `
+      <svg width="400" height="300" xmlns="http://www.w3.org/2000/svg">
+        <text class="font-gost" font-size="20">P<tspan dy="5" font-size="14.4" style="text-transform: none">v</tspan><tspan dy="-5">, Па</tspan></text>
+      </svg>
+    `
+    const svg = document.querySelector('svg')
+    const { clone } = prepareSvgClone(svg)
+    expect(clone.querySelectorAll('tspan')).toHaveLength(2)
+    const xml = await buildExportSvg(svg, { background: '#f8fafc' })
+    expect(xml).toContain('<tspan')
+    expect(xml).toMatch(/dy="5"/)
+    expect(xml).toMatch(/font-size="14\.4"/)
+    expect(xml).toMatch(/dy="-5"/)
+    expect(xml).toContain('fill="#f8fafc"')
+  })
+
+  it('exportChartSvg отдаёт SVG с нижними индексами', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = vi.fn(() => 'blob:export-test')
+      static revokeObjectURL = vi.fn()
+    })
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    document.body.innerHTML = `
+      <svg width="120" height="40" xmlns="http://www.w3.org/2000/svg">
+        <text font-size="20">P<tspan dy="5" font-size="14.4">v</tspan><tspan dy="-5">, Па</tspan></text>
+      </svg>
+    `
+    const blob = await exportChartSvg(document.querySelector('svg'), 'graph.svg', {
+      background: '#ffffff',
+    })
+    const text = await blob.text()
+    expect(text).toContain('<tspan')
+    expect(text).toContain('dy="5"')
+    expect(text).toContain('font-size="14.4"')
+    expect(text).toContain('P')
+    expect(click).toHaveBeenCalled()
   })
 })

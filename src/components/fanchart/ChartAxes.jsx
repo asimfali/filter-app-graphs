@@ -1,6 +1,7 @@
 /* eslint-disable react/prop-types */
 import { filterTicks, formatTick, generateAxisTicks, isXAxis } from '../../pages/fanchart/chartMath'
 import { estimateTextWidth } from '../../pages/fanchart/labelLayout'
+import CurveLabelText from './CurveLabelText'
 
 function extendDerivedTicksRaw(axis, min, max, ticks) {
   if (!axis?.derived) return ticks
@@ -371,7 +372,7 @@ export default function ChartAxes({
           style={fontStyle}
           className={fontClass}
         >
-          {axis.label}
+          <CurveLabelText text={axis.label} fontSize={axisLabelFontSize} />
         </text>
         {tempText && (
           <text
@@ -528,7 +529,7 @@ export default function ChartAxes({
           style={fontStyle}
           className={fontClass}
         >
-          {axis.label}
+          <CurveLabelText text={axis.label} fontSize={axisLabelFontSize} />
         </text>
         {tempText && (
           <text
