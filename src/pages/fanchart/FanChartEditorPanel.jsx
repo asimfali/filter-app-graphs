@@ -25,6 +25,7 @@ import { axisScaleSpan, getPrimaryAxes } from './chartMath'
 import { normalizeAxes, normalizeLayerSettings, normalizeLineType, ensureCurveLabel, getCurveLabelPlaceholder, isCurveLabelPlacement } from './chartConfig'
 import { applyStyleToAxes, getStyleChartHeight, resolveStyleForPurpose } from './stylePresets'
 import { mergeAxesStructure } from './axisStructure'
+import { getChartFormulaVars } from './chartFormulaVars'
 import { filterChipLabel, normalizeChartFilters } from './filterTags'
 import { getCachedOcr, mergeOcrItems, setCachedOcr } from './ocrCache'
 import {
@@ -553,6 +554,7 @@ export default function FanChartEditorPanel({
             scaleType: editor.scaleType,
             xLabel: editor.selectedChart?.x_label,
             yLabel: editor.selectedChart?.y_label,
+            formulaVars: editor.formulaVars,
           })
           const styledAxes = withAxisStyle(currentAxes, axesStyle)
           const scaled = applyScaleToAxes(styledAxes, editor.selectedChart?.scale_ratio ?? null)
@@ -587,10 +589,11 @@ export default function FanChartEditorPanel({
           scaleType: detail.scale_type ?? detail.scaleType ?? 'log',
           xLabel: detail.x_label,
           yLabel: detail.y_label,
+          formulaVars: getChartFormulaVars(detail),
         }
         let baseAxes = normalizeAxes(detail.axes, detailFallback)
         if (sourceAxes) {
-          baseAxes = mergeAxesStructure(baseAxes, sourceAxes, detailFallback)
+          baseAxes = mergeAxesStructure(baseAxes, sourceAxes, detailFallback, editor.formulaVars)
         }
         const styledAxes = withAxisStyle(baseAxes, axesStyle)
         const scaled = applyScaleToAxes(styledAxes, detail.scale_ratio ?? null)
@@ -624,6 +627,7 @@ export default function FanChartEditorPanel({
         scaleType: editor.scaleType,
         xLabel: editor.selectedChart?.x_label,
         yLabel: editor.selectedChart?.y_label,
+        formulaVars: editor.formulaVars,
       })
       const styledAxes = withAxisStyle(currentAxes, axesStyle)
       const scaled = applyScaleToAxes(styledAxes, editor.selectedChart?.scale_ratio ?? null)
@@ -894,6 +898,7 @@ export default function FanChartEditorPanel({
                       onApplyAll={handleAxisApplyAll}
                       applyAllCount={editor.charts.filter(c => !String(c.id).startsWith('new_')).length}
                       plotScale={activePlotScale}
+                      formulaVars={editor.formulaVars}
                     />
                   </div>
                 )}
@@ -1225,6 +1230,7 @@ export default function FanChartEditorPanel({
                   width={editor.chartWidth}
                   height={renderedChartHeight}
                   chartStyle={activeStyle}
+                  formulaVars={editor.formulaVars}
                 />
               </div>
 
@@ -1245,6 +1251,7 @@ export default function FanChartEditorPanel({
                     width={editor.chartWidth}
                     height={exportChartHeight}
                     chartStyle={exportStyle}
+                    formulaVars={editor.formulaVars}
                     editable={false}
                     annotationsEditable={false}
                     activeCurveId={null}

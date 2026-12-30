@@ -97,3 +97,32 @@ describe('axisTransform — формулы пересчёта осей', () => {
     expect(tr.error).toMatch(/больше 0|положительн/)
   })
 })
+
+describe('axisTransform — переменная D (Dрк)', () => {
+  const base = { min: 80, max: 333, scale_type: 'log', temperature: 20 }
+  const makeAxis = (formula) => ({
+    derived: { base_axis: 'y', formula },
+    temperature: 600,
+  })
+
+  it('подставляет D из переменных формулы', () => {
+    const tr = createDerivedTransform(makeAxis('x * (273.15 + t0) / (273.15 + t) / D'), base, { D: 2 })
+    expect(tr.error).toBeNull()
+    expect(tr.min).toBeCloseTo(80 * 293.15 / 873.15 / 2, 6)
+    expect(tr.max).toBeCloseTo(333 * 293.15 / 873.15 / 2, 6)
+  })
+
+  it('принимает алиасы Dрк / D_RK в формуле', () => {
+    for (const alias of ['Dрк', 'D_RK', 'diam_RK', 'd']) {
+      const tr = createDerivedTransform(makeAxis(`x / ${alias}`), base, { D: 2 })
+      expect(tr.error).toBeNull()
+      expect(tr.min).toBeCloseTo(40, 6)
+    }
+  })
+
+  it('сообщает, если в формуле используется D, а диаметр не задан', () => {
+    const tr = createDerivedTransform(makeAxis('x / D'), base, {})
+    expect(tr.error).toMatch(/Dрк/)
+    expect(createDerivedTransform(makeAxis('x / D'), base, { D: 0 }).error).toMatch(/Dрк/)
+  })
+})

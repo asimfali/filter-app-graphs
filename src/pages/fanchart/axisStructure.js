@@ -4,10 +4,10 @@ import { normalizeAxes } from './chartConfig'
 // дополнительных осей, их параметры и формулы пересчёта (derived). Первичные
 // оси (primary_x/primary_y) остаются собственными осями графика — их диапазоны,
 // подписи и единицы не перезаписываются.
-export function mergeAxesStructure(targetAxes, sourceAxes, targetFallback = {}) {
+export function mergeAxesStructure(targetAxes, sourceAxes, targetFallback = {}, sourceVars = {}) {
   if (!sourceAxes) return normalizeAxes(targetAxes, targetFallback)
   const target = normalizeAxes(targetAxes, targetFallback)
-  const source = normalizeAxes(sourceAxes, {})
+  const source = normalizeAxes(sourceAxes, { formulaVars: sourceVars })
   const srcPrimaryX = source.primary_x
   const srcPrimaryY = source.primary_y
   const tgtPrimaryX = target.primary_x

@@ -117,7 +117,7 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     const styledAxes = normalizeAxes({
       ...axes,
       style: {
-        axis_line_width: 2, grid_major_width: 1.5, grid_minor_width: 0.7,
+        axis_line_width: 2, grid_major_width: 1.5, grid_minor_width: 1.2,
         axis_arrow_length: 12, axis_arrow_width: 9,
         axis_label_font_size: 16, axis_tick_font_size: 14,
       },
@@ -135,7 +135,7 @@ describe('FanChartEditor — многоосевой рендер и слои', (
     expect(majorGrid?.getAttribute('stroke-width')).toBe('1.5')
     const minorGrid = [...container.querySelectorAll('line')]
       .find(el => el.getAttribute('stroke') === '#e5e7eb')
-    expect(minorGrid?.getAttribute('stroke-width')).toBe('0.7')
+    expect(minorGrid?.getAttribute('stroke-width')).toBe('1.2')
     const texts = [...container.querySelectorAll('text')]
     expect(texts.some(el => el.getAttribute('font-size') === '16')).toBe(true)
     expect(texts.some(el => el.getAttribute('font-size') === '14')).toBe(true)

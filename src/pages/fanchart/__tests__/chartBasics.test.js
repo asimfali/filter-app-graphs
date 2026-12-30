@@ -60,6 +60,8 @@ describe('chartConfig — нормализация', () => {
       axis_label_distance: null, axis_sublabel_distance: null,
       hide_ticks_under_axis_label: false, hide_ticks_under_axis_sublabel: false,
       axis_label_overrides: {},
+      axis_spacing_x: 44, axis_spacing_y: 52,
+      axis_show_minor_ticks: true, axis_minor_tick_size: 2, grid_show_minor: true,
     })
     const styled = normalizeAxes({
       ...axes,

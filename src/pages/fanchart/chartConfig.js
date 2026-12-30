@@ -125,6 +125,11 @@ export const DEFAULT_AXIS_GRID_STYLE = {
   hide_ticks_under_axis_label: false,
   hide_ticks_under_axis_sublabel: false,
   axis_label_overrides: {},
+  axis_spacing_x: 44,
+  axis_spacing_y: 52,
+  axis_show_minor_ticks: true,
+  axis_minor_tick_size: 2,
+  grid_show_minor: true,
 }
 
 function normalizeAxisGridStyle(raw) {
@@ -194,6 +199,17 @@ function normalizeAxisGridStyle(raw) {
       ? src.hide_ticks_under_axis_sublabel
       : DEFAULT_AXIS_GRID_STYLE.hide_ticks_under_axis_sublabel,
     axis_label_overrides: normalizeAxisLabelOverrides(src.axis_label_overrides),
+    axis_spacing_x: clampRange(src.axis_spacing_x, DEFAULT_AXIS_GRID_STYLE.axis_spacing_x, 0, 500),
+    axis_spacing_y: clampRange(src.axis_spacing_y, DEFAULT_AXIS_GRID_STYLE.axis_spacing_y, 0, 500),
+    axis_show_minor_ticks: typeof src.axis_show_minor_ticks === 'boolean'
+      ? src.axis_show_minor_ticks
+      : DEFAULT_AXIS_GRID_STYLE.axis_show_minor_ticks,
+    axis_minor_tick_size: clampRange(
+      src.axis_minor_tick_size, DEFAULT_AXIS_GRID_STYLE.axis_minor_tick_size, 0, 40,
+    ),
+    grid_show_minor: typeof src.grid_show_minor === 'boolean'
+      ? src.grid_show_minor
+      : DEFAULT_AXIS_GRID_STYLE.grid_show_minor,
   }
 }
 
@@ -224,6 +240,10 @@ function normalizeAxisLabelOverrides(raw) {
     }
     if (typeof value.hide_ticks_under_sublabel === 'boolean') {
       entry.hide_ticks_under_sublabel = value.hide_ticks_under_sublabel
+    }
+    if (value.axis_offset !== undefined && value.axis_offset !== null && value.axis_offset !== '') {
+      const offset = normalizeOptionalDistance(value.axis_offset, null)
+      if (offset != null) entry.axis_offset = offset
     }
     if (Object.keys(entry).length) out[axisId] = entry
   }
@@ -492,6 +512,7 @@ export function defaultPrimaryAxes({
 
 export function normalizeAxes(raw, fallback = {}) {
   const base = defaultPrimaryAxes(fallback)
+  const formulaVars = fallback?.formulaVars || fallback?.vars || {}
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items) || raw.items.length === 0) {
     return base
   }
@@ -639,7 +660,7 @@ export function normalizeAxes(raw, fallback = {}) {
       : baseAxis.scale_type
     // Проверяем пересчёт до подмены типа шкалы: при ошибке (в т.ч. min<=0
     // у лог-оси) отбрасываем derived и оставляем собственную безопасную шкалу.
-    const transform = createDerivedTransform({ ...axis, scale_type: derivedScaleType }, baseAxis)
+    const transform = createDerivedTransform({ ...axis, scale_type: derivedScaleType }, baseAxis, formulaVars)
     if (transform && !transform.error) {
       axis.scale_type = derivedScaleType
       axis.min = transform.min

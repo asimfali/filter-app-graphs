@@ -747,6 +747,36 @@ export default function ChartStyleEditorModal({
                   onChange={v => patchSettings(['axes', 'tick_width'], Number(v))}
                 />
                 <CheckField
+                  label="Промежуточная сетка (тики)"
+                  checked={fieldValue(draft.settings, ['axes', 'show_minor_ticks']) !== false}
+                  disabled={disabled}
+                  onChange={v => patchSettings(['axes', 'show_minor_ticks'], v)}
+                />
+                <NumberField
+                  label="Длина промежуточного тика, px"
+                  value={fieldValue(draft.settings, ['axes', 'minor_tick_size'])}
+                  min={0}
+                  max={40}
+                  disabled={disabled}
+                  onChange={v => patchSettings(['axes', 'minor_tick_size'], Number(v))}
+                />
+                <NumberField
+                  label="Расстояние между осями X, px"
+                  value={fieldValue(draft.settings, ['axes', 'axis_spacing_x'])}
+                  min={0}
+                  max={500}
+                  disabled={disabled}
+                  onChange={v => patchSettings(['axes', 'axis_spacing_x'], Number(v))}
+                />
+                <NumberField
+                  label="Расстояние между осями Y, px"
+                  value={fieldValue(draft.settings, ['axes', 'axis_spacing_y'])}
+                  min={0}
+                  max={500}
+                  disabled={disabled}
+                  onChange={v => patchSettings(['axes', 'axis_spacing_y'], Number(v))}
+                />
+                <CheckField
                   label="Стрелки осей"
                   checked={fieldValue(draft.settings, ['axes', 'show_arrows'])}
                   disabled={disabled}
@@ -862,6 +892,24 @@ export default function ChartStyleEditorModal({
                             bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1 w-24"
                         />
                       </label>
+                      <label className="flex flex-col gap-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+                        Сдвиг от поля, px
+                        <input
+                          type="number"
+                          min={0}
+                          max={1000}
+                          placeholder="авто"
+                          value={ov.axis_offset ?? ''}
+                          disabled={disabled}
+                          onChange={e => patchAxisOverride(
+                            axisId,
+                            'axis_offset',
+                            e.target.value === '' ? null : Number(e.target.value),
+                          )}
+                          className="text-xs rounded border border-gray-200 dark:border-gray-700
+                            bg-white dark:bg-neutral-800 text-gray-900 dark:text-white px-2 py-1 w-24"
+                        />
+                      </label>
                       <CheckField
                         label={`Скрывать тики под «${labelDisplay}»`}
                         checked={ov.hide_ticks_under_label === true}
@@ -899,7 +947,7 @@ export default function ChartStyleEditorModal({
                   onChange={v => patchSettings(['grid', 'major_width'], Number(v))}
                 />
                 <NumberField
-                  label="Дополнительные, толщина"
+                  label="Промежуточная сетка, толщина"
                   value={fieldValue(draft.settings, ['grid', 'minor_width'])}
                   min={0.1}
                   max={12}
@@ -913,7 +961,7 @@ export default function ChartStyleEditorModal({
                   onChange={v => patchSettings(['grid', 'color'], v)}
                 />
                 <ColorField
-                  label="Цвет дополнительных"
+                  label="Цвет промежуточной сетки"
                   value={fieldValue(draft.settings, ['grid', 'minor_color'])}
                   disabled={disabled}
                   onChange={v => patchSettings(['grid', 'minor_color'], v)}
@@ -926,6 +974,12 @@ export default function ChartStyleEditorModal({
                   step="0.05"
                   disabled={disabled}
                   onChange={v => patchSettings(['grid', 'opacity'], Number(v))}
+                />
+                <CheckField
+                  label="Показывать промежуточную сетку"
+                  checked={fieldValue(draft.settings, ['grid', 'show_minor_grid']) !== false}
+                  disabled={disabled}
+                  onChange={v => patchSettings(['grid', 'show_minor_grid'], v)}
                 />
                 <label className="flex flex-col gap-0.5 text-[11px] text-gray-500 dark:text-gray-400">
                   Вид линий сетки

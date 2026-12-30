@@ -78,6 +78,63 @@ describe('ChartAxes и LeaderLabel — стили', () => {
     expect(yTemp.getAttribute('x')).toBe('-40') // override y sublabel
   })
 
+  it('рисует промежуточную сетку (тики) и отключает её по стилю', () => {
+    const countXTicks = (props) => {
+      const { container } = render(<ChartAxes {...props} />)
+      return [...container.querySelectorAll('line')].filter(
+        l => l.getAttribute('x1') === l.getAttribute('x2')
+          && l.getAttribute('y1') === '100',
+      ).length
+    }
+    const withMinor = countXTicks(makeAxisProps({
+      axis_show_minor_ticks: true,
+      axis_minor_tick_size: 9,
+      axis_tick_size: 4,
+    }))
+    const withoutMinor = countXTicks(makeAxisProps({
+      axis_show_minor_ticks: false,
+      axis_tick_size: 4,
+    }))
+    expect(withMinor).toBeGreaterThan(withoutMinor)
+    expect(withoutMinor).toBeGreaterThan(0)
+  })
+
+  it('задаёт расстояние между осями в стиле и сдвиг отдельной оси', () => {
+    const build = (stylePatch) => {
+      const props = makeAxisProps(stylePatch)
+      props.axes = {
+        ...props.axes,
+        items: [
+          ...props.axes.items,
+          { id: 'x2', orientation: 'bottom', label: 'Доп X', min: 0, max: 10, scale_type: 'linear', position: 1 },
+          { id: 'y2', orientation: 'left', label: 'Доп Y', min: 0, max: 100, scale_type: 'linear', position: 1 },
+        ],
+      }
+      props.scales = {
+        ...props.scales,
+        x2: scaleLinear({ domain: [0, 10], range: [0, 200] }),
+        y2: scaleLinear({ domain: [0, 100], range: [100, 0] }),
+      }
+      props.domains = { ...props.domains, x2: [0, 10], y2: [0, 100] }
+      return props
+    }
+    const { container: c1 } = render(<ChartAxes {...build({ axis_spacing_x: 70, axis_spacing_y: 80 })} />)
+    // Оси X: основная y=innerH(100), доп. y=100+70
+    expect([...c1.querySelectorAll('line')].some(l => l.getAttribute('x1') === '0' && l.getAttribute('y1') === '170')).toBe(true)
+    // Оси Y: основная x=0, доп. x=-80
+    expect([...c1.querySelectorAll('line')].some(l => l.getAttribute('x1') === '-80' && l.getAttribute('y1') === '100')).toBe(true)
+
+    const { container: c2 } = render(
+      <ChartAxes {...build({
+        axis_spacing_x: 70,
+        axis_spacing_y: 80,
+        axis_label_overrides: { x2: { axis_offset: 33 }, y2: { axis_offset: 120 } },
+      })} />,
+    )
+    expect([...c2.querySelectorAll('line')].some(l => l.getAttribute('x1') === '0' && l.getAttribute('y1') === '133')).toBe(true)
+    expect([...c2.querySelectorAll('line')].some(l => l.getAttribute('x1') === '-120' && l.getAttribute('y1') === '100')).toBe(true)
+  })
+
   it('скрывает тики под подписью оси по per-axis настройке и игнорирует глобальные ключи', () => {
     const shown = makeAxisProps({})
     shown.axes = {
