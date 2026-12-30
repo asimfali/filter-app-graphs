@@ -114,10 +114,10 @@ export default function LeaderLabel({
       {showPoint && pointEl}
       <text
         x={geom.labelX}
-        y={geom.labelY}
+        y={geom.textBaselineY ?? geom.labelY}
         fontSize={fontSize}
         fill={fill}
-        dominantBaseline="middle"
+        dominantBaseline={geom.dominantBaseline ?? 'middle'}
         pointerEvents="none"
         style={fontFamily ? { fontFamily } : undefined}
         className={fontFamily ? undefined : 'font-gost'}

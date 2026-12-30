@@ -54,6 +54,68 @@ describe('labelLayout — полка выноски', () => {
   })
 })
 
+describe('labelLayout — высота по метрикам шрифта', () => {
+  const makeMetrickedMeasurer = (fontSizeFactor = 1) => {
+    const measure = (text, fontSize) => text.length * fontSize * 0.55 * fontSizeFactor
+    measure.getVerticalMetrics = (text, fontSize) => ({
+      ascent: fontSize * 0.85,
+      descent: fontSize * 0.25,
+    })
+    return measure
+  }
+
+  it('строит высоту подложки по fontBoundingBox и ставит alphabetic baseline по центру', () => {
+    const measureText = makeMetrickedMeasurer()
+    const fontSize = 20
+    const labelY = 80
+    const geometry = computeLabelGeometry({
+      text: 'n=1380 об/мин',
+      fontSize,
+      labelX: 100,
+      labelY,
+      anchorX: 50,
+      anchorY: 120,
+      showLeader: true,
+      measureText,
+    })
+    expect(geometry.fontHeight).toBeCloseTo(fontSize * 1.1)
+    expect(geometry.boxY).toBeCloseTo(labelY - fontSize * 1.1 / 2 - 2)
+    expect(geometry.boxH).toBeCloseTo(fontSize * 1.1 + 4 + 3)
+    expect(geometry.shelf.y1).toBeCloseTo(labelY + fontSize * 1.1 / 2 + 2)
+    expect(geometry.dominantBaseline).toBe('alphabetic')
+    expect(geometry.textBaselineY).toBeCloseTo(labelY + (fontSize * 0.85 - fontSize * 0.25) / 2)
+    // Верх/низ метрического бокса отстоят от границ подложки/полки ровно на padding.
+    expect(geometry.textBaselineY - fontSize * 0.85).toBeCloseTo(geometry.boxY + 2)
+    expect(geometry.shelf.y1 - (geometry.textBaselineY + fontSize * 0.25)).toBeCloseTo(2)
+  })
+
+  it('без вертикальных метрик сохраняет прежний fallback 1.15em и middle baseline', () => {
+    const geometry = computeLabelGeometry({
+      text: 'n=1380 об/мин', fontSize: 20, labelX: 100, labelY: 80,
+    })
+    expect(geometry.fontHeight).toBeCloseTo(23)
+    expect(geometry.dominantBaseline).toBe('middle')
+    expect(geometry.textBaselineY).toBe(80)
+  })
+
+  it('передаёт метрики в автораскладку: высота бокса отличается от 1.15em', () => {
+    const measureText = makeMetrickedMeasurer()
+    const result = layoutLabels({
+      items: [{
+        id: 'a', text: 'n=1380 об/мин', fontSize: 20,
+        anchorX: 100, anchorY: 100, manual: false, showLeader: true,
+      }],
+      bounds: { left: 0, top: 0, right: 500, bottom: 400 },
+      measureText,
+    })
+    expect(result).toHaveLength(1)
+    expect(result[0].geometry.fontHeight).toBeCloseTo(22)
+    expect(result[0].geometry.boxH).toBeCloseTo(29)
+    expect(result[0].geometry.box.y + result[0].geometry.box.height)
+      .toBeLessThanOrEqual(400)
+  })
+})
+
 function leftBoxHeight() {
   return computeLabelGeometry({
     text: 'η=0,62', fontSize: 10,

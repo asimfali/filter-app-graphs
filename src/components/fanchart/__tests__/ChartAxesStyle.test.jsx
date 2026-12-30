@@ -3,6 +3,7 @@ import { render } from '@testing-library/react'
 import ChartAxes from '../ChartAxes'
 import LeaderLabel from '../LeaderLabel'
 import { DEFAULT_AXIS_GRID_STYLE, defaultPrimaryAxes } from '../../../pages/fanchart/chartConfig'
+import { computeLabelGeometry } from '../../../pages/fanchart/labelLayout'
 import { scaleLinear } from '@visx/scale'
 
 function makeAxisProps(stylePatch = {}) {
@@ -242,5 +243,41 @@ describe('ChartAxes и LeaderLabel — стили', () => {
       <svg><LeaderLabel {...base} showLeaderPoint={false} /></svg>,
     )
     expect(hidden.querySelector('[data-leader-point="true"]')).toBeNull()
+  })
+
+  it('LeaderLabel рисует текст от alphabetic baseline, рассчитанной по метрикам шрифта', () => {
+    const measureText = (text, fontSize) => text.length * fontSize * 0.55
+    measureText.getVerticalMetrics = () => ({ ascent: 17, descent: 5 })
+    const geometry = computeLabelGeometry({
+      text: 'n=1380 об/мин',
+      fontSize: 20,
+      labelX: 100,
+      labelY: 80,
+      anchorX: 40,
+      anchorY: 110,
+      showLeader: true,
+      measureText,
+    })
+    const { container } = render(
+      <svg><LeaderLabel
+        text="n=1380 об/мин"
+        fontSize={20}
+        labelX={geometry.labelX}
+        labelY={geometry.labelY}
+        anchorX={geometry.anchor.x}
+        anchorY={geometry.anchor.y}
+        geometry={geometry}
+        measureText={measureText}
+      /></svg>,
+    )
+    const text = container.querySelector('text')
+    expect(text.getAttribute('y')).toBe('86')
+    expect(text.getAttribute('dominant-baseline')).toBe('alphabetic')
+    // Верх/низ текста не выходят за подложку: 86−17=69, 86+5=91;
+    // rect: y=69−2=67 … 69−2+29=96, полка y=93.
+    expect(geometry.boxY).toBeCloseTo(67)
+    expect(geometry.shelf.y1).toBeCloseTo(93)
+    expect(geometry.boxY).toBeLessThan(86 - 17)
+    expect(geometry.boxY + geometry.boxH).toBeGreaterThan(86 + 5)
   })
 })

@@ -21,7 +21,7 @@ export function estimateTextWidth(text, fontSize = 10) {
 }
 
 // Замер текста через canvas. В jsdom/без canvas откатываемся на оценку.
-export function createTextMeasurer(fontFamily = '"GOST Type B", sans-serif') {
+export function createTextMeasurer(fontFamily = '"GOST Type B", sans-serif', fontWeight = 400) {
   let canvas = null
   let ctx = null
   try {
@@ -34,17 +34,42 @@ export function createTextMeasurer(fontFamily = '"GOST Type B", sans-serif') {
   } catch {
     ctx = null
   }
-  return (text, fontSize = 10) => {
+  const measure = (text, fontSize = 10) => {
     const fallback = estimateTextWidth(text, fontSize)
     if (!ctx) return fallback
     try {
-      ctx.font = `${fontSize}px ${fontFamily}`
+      ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`
       const width = ctx.measureText(String(text ?? '')).width
       return Number.isFinite(width) && width > 0 ? width : fallback
     } catch {
       return fallback
     }
   }
+  // Вертикальные метрики нужны, чтобы высота подложки/полки считалась по
+  // фактическому шрифту, а не по фиксированному множителю 1.15 (он не
+  // покрывает, например, Verdana/Segoe UI-подстановки).
+  measure.getVerticalMetrics = (text, fontSize = 10) => {
+    if (!ctx) return null
+    try {
+      ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`
+      const metrics = ctx.measureText(String(text ?? ''))
+      const ascent = Number(metrics.fontBoundingBoxAscent)
+      const descent = Number(metrics.fontBoundingBoxDescent)
+      if (Number.isFinite(ascent) && ascent > 0 && Number.isFinite(descent) && descent >= 0) {
+        return { ascent, descent }
+      }
+      const actualAscent = Number(metrics.actualBoundingBoxAscent)
+      const actualDescent = Number(metrics.actualBoundingBoxDescent)
+      if (Number.isFinite(actualAscent) && actualAscent > 0
+        && Number.isFinite(actualDescent) && actualDescent >= 0) {
+        return { ascent: actualAscent, descent: actualDescent }
+      }
+    } catch {
+      // Браузер без fontBoundingBox/actualBoundingBox — используем fallback.
+    }
+    return null
+  }
+  return measure
 }
 
 export function measureLabelWidth(text, fontSize = 10, measureText = null) {
@@ -60,13 +85,31 @@ export function measureLabelWidth(text, fontSize = 10, measureText = null) {
   return width
 }
 
+function measureLabelVertical(text, fontSize, measureText) {
+  if (typeof measureText?.getVerticalMetrics !== 'function') return null
+  try {
+    const metrics = measureText.getVerticalMetrics(text, fontSize)
+    const ascent = Number(metrics?.ascent)
+    const descent = Number(metrics?.descent)
+    if (Number.isFinite(ascent) && ascent > 0 && Number.isFinite(descent) && descent >= 0) {
+      return { ascent, descent }
+    }
+  } catch {
+    // Не ломаем раскладку из-за нестандартного замерщика.
+  }
+  return null
+}
+
 function getLabelSize(text, fontSize, showLeader, measureText) {
   const textWidth = measureLabelWidth(text, fontSize, measureText)
-  const fontHeight = fontSize * LABEL_FONT_HEIGHT_FACTOR
+  const vertical = measureLabelVertical(text, fontSize, measureText)
+  const fontHeight = vertical
+    ? vertical.ascent + vertical.descent
+    : fontSize * LABEL_FONT_HEIGHT_FACTOR
   const width = textWidth + LABEL_PAD_X * 2
   const height = fontHeight + LABEL_PAD_Y * 2
     + (showLeader ? LABEL_SHELF_GAP + 1 : 0)
-  return { textWidth, fontHeight, width, height }
+  return { textWidth, fontHeight, width, height, vertical }
 }
 
 /**
@@ -93,6 +136,12 @@ export function computeLabelGeometry({
   const boxW = size.width
   const boxH = size.height
   const shelfY = ly + size.fontHeight / 2 + LABEL_SHELF_GAP
+  // При известных метриках шрифта центрируем именно межстрочный бокс шрифта
+  // и рисуем от alphabetic baseline. Иначе прежний dominant-baseline="middle".
+  const textBaselineY = size.vertical
+    ? ly + (size.vertical.ascent - size.vertical.descent) / 2
+    : ly
+  const dominantBaseline = size.vertical ? 'alphabetic' : 'middle'
   const hasLeader = showLeader !== false
 
   let shelf = null
@@ -119,6 +168,8 @@ export function computeLabelGeometry({
   return {
     labelX: lx,
     labelY: ly,
+    textBaselineY,
+    dominantBaseline,
     textWidth: size.textWidth,
     fontHeight: size.fontHeight,
     boxX,
