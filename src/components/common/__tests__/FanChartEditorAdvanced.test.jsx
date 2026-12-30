@@ -41,9 +41,11 @@ function setup(props = {}) {
 
 describe('FanChartEditor — многоосевой рендер и слои', () => {
   it('рисует дополнительные оси и их подписи', () => {
-    const { getByText, queryByText } = setup()
-    const qLabel = getByText('Q')
-    const pvLabel = getByText('Pv')
+    const { container, getByText, queryByText } = setup()
+    const findText = value => [...container.querySelectorAll('text')]
+      .find(el => el.textContent === value)
+    const qLabel = findText('Q')
+    const pvLabel = findText('Pv')
     expect(qLabel).toBeInTheDocument()
     expect(pvLabel).toBeInTheDocument()
     expect(getByText('КПД')).toBeInTheDocument()
@@ -426,15 +428,17 @@ describe('FanChartEditor — многоосевой рендер и слои', (
         { id: 'y2', orientation: 'right', label: 'N', scale_type: 'linear', min: 0, max: 10, label_pos: 'start', label_offset: 0 },
       ],
     })
-    const { getByText } = setup({ axes, curves: [] })
-    const q = getByText('Q')
+    const { container } = setup({ axes, curves: [] })
+    const findText = value => [...container.querySelectorAll('text')]
+      .find(el => el.textContent === value)
+    const q = findText('Q')
     expect(q.getAttribute('text-anchor')).toBe('start')
     expect(Number(q.getAttribute('x'))).toBeCloseTo(5, 5)
-    const pv = getByText('Pv')
+    const pv = findText('Pv')
     expect(pv.getAttribute('text-anchor')).toBe('middle')
     expect(Number(pv.getAttribute('transform').match(/rotate\(-90 [^ ]+ ([^)]+)\)/)[1])).toBeLessThan(700)
     expect(pv.getAttribute('transform')).toContain('rotate(-90')
-    const n = getByText('N')
+    const n = findText('N')
     expect(n.getAttribute('text-anchor')).toBe('start')
     expect(n.getAttribute('transform')).toContain('rotate(-90')
   })

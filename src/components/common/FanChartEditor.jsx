@@ -6,6 +6,7 @@ import { curveMonotoneX, curveLinear } from 'd3-shape'
 import ChartAxes from '../fanchart/ChartAxes'
 import AnnotationsLayer from '../fanchart/AnnotationsLayer'
 import LeaderLabel from '../fanchart/LeaderLabel'
+import CurveLabelText from '../fanchart/CurveLabelText'
 import {
   applyStyleToAxes,
   applyStyleToLayers,
@@ -1725,7 +1726,10 @@ export default function FanChartEditor({
             <g transform={`translate(${tooltip.screenX}, ${tooltip.screenY})`}>
               <rect x={8} y={-28} width={120} height={22} rx={4} fill="rgba(0,0,0,0.75)" />
               <text x={68} y={-13} textAnchor="middle" fontSize={11} fill="white">
-                Q={tooltip.x}  Pv={tooltip.y} Па
+                <CurveLabelText
+                  text={`Q=${tooltip.x}  Pv=${tooltip.y} Па`}
+                  fontSize={11}
+                />
               </text>
             </g>
           </g>
@@ -1745,7 +1749,7 @@ export default function FanChartEditor({
               fontSize={11}
               fill={curveTooltip.color}
             >
-              {curveTooltip.label}
+              <CurveLabelText text={curveTooltip.label} fontSize={11} />
             </text>
           </g>
         )}

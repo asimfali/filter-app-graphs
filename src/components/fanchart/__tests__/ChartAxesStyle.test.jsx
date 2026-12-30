@@ -325,4 +325,49 @@ describe('ChartAxes и LeaderLabel — стили', () => {
     expect(container.querySelector('[data-leader="true"]')).toBeTruthy()
     expect(container.querySelector('text')).toBeTruthy()
   })
+
+  it('подписи осей X/Y рисуют технические обозначения нижним индексом через tspan', () => {
+    const props = makeAxisProps({ axis_label_font_size: 20 })
+    props.axes = {
+      ...props.axes,
+      items: props.axes.items.map(item => (
+        item.id === 'x'
+          ? { ...item, label: 'Q, тыс.м³/ч' }
+          : { ...item, label: 'Pdv, Па' }
+      )),
+    }
+    const { container } = render(<ChartAxes {...props} />)
+    const yText = [...container.querySelectorAll('text')]
+      .find(node => node.textContent === 'Pdv, Па')
+    expect(yText).toBeTruthy()
+    const sub = [...yText.querySelectorAll('tspan')]
+      .find(node => Number(node.getAttribute('dy')) > 0)
+    expect(sub).toBeTruthy()
+    expect(sub.textContent).toBe('dv')
+    expect(Number(sub.getAttribute('font-size'))).toBeCloseTo(20 * 0.72)
+    // Текст без обозначений не оборачивается в лишние tspan.
+    const xText = [...container.querySelectorAll('text')]
+      .find(node => node.textContent === 'Q, тыс.м³/ч')
+    expect(xText).toBeTruthy()
+    expect(xText.querySelectorAll('tspan')).toHaveLength(0)
+  })
+
+  it('LeaderLabel рисует Nвал/аннотацию с индексом, а текст без обозначений — без tspan', () => {
+    const { container } = render(
+      <svg>
+        <LeaderLabel text="Nвал, кВт" fontSize={16} labelX={10} labelY={30} anchorX={0} anchorY={40} />
+        <LeaderLabel text="P=500 Па" fontSize={16} labelX={10} labelY={60} anchorX={0} anchorY={70} />
+      </svg>,
+    )
+    const texts = [...container.querySelectorAll('text')]
+    const power = texts.find(node => node.textContent === 'Nвал, кВт')
+    expect(power).toBeTruthy()
+    const sub = [...power.querySelectorAll('tspan')]
+      .find(node => Number(node.getAttribute('dy')) > 0)
+    expect(sub.textContent).toBe('вал')
+    expect(Number(sub.getAttribute('font-size'))).toBeCloseTo(16 * 0.72)
+    const plain = texts.find(node => node.textContent === 'P=500 Па')
+    expect(plain).toBeTruthy()
+    expect(plain.querySelectorAll('tspan')).toHaveLength(0)
+  })
 })
