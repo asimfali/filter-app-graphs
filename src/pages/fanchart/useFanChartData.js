@@ -27,6 +27,17 @@ import {
   normalizeChartFilters,
   removeChartFilter,
 } from './filterTags'
+import { resolveStyleForPurpose } from './stylePresets'
+import { getChartFormulaVars } from './chartFormulaVars'
+import {
+  getLayerOrder,
+  getRuntimeLayers,
+  setRuntimeLayers,
+} from './layerRegistry'
+import {
+  getRuntimeStylePurposes,
+  setRuntimeStylePurposes,
+} from './purposeRegistry'
 
 function cloneJson(value) {
   return JSON.parse(JSON.stringify(value))
@@ -184,6 +195,10 @@ export default function useFanChartData() {
   const chartsRequestSeq = useRef(0)
   const [selectedChart, setSelectedChart] = useState(null)
   const [chartData, setChartData] = useState(null)
+  const [stylePresets, setStylePresets] = useState([])
+  const [layers, setLayers] = useState(() => getRuntimeLayers())
+  const [layerPresets, setLayerPresets] = useState([])
+  const [stylePurposes, setStylePurposes] = useState(() => getRuntimeStylePurposes())
   const [loading, setLoading] = useState(false)
   const [mode, setMode] = useState('view')
   const [showCreateChart, setShowCreateChart] = useState(false)
@@ -223,7 +238,12 @@ export default function useFanChartData() {
   const [axes, setAxesState] = useState(() => defaultPrimaryAxes())
   const [layerSettings, setLayerSettingsState] = useState(() => defaultLayerSettings())
   const [annotations, setAnnotationsState] = useState([])
-  const [activeLayer, setActiveLayer] = useState('PRESSURE')
+  const [activeLayer, setActiveLayer] = useState(getLayerOrder()[0] || 'PRESSURE')
+  useEffect(() => {
+    if (!getLayerOrder().includes(activeLayer)) {
+      setActiveLayer(getLayerOrder()[0] || 'PRESSURE')
+    }
+  }, [layers, activeLayer])
   const [selectedPoint, setSelectedPoint] = useState(null)
   const [curveClipboard, setCurveClipboard] = useState(null)
 
@@ -254,6 +274,67 @@ export default function useFanChartData() {
   const lastBaselineTickRef = useRef(0)
   const dirtyRef = useRef(false)
   dirtyRef.current = isDirty
+
+  const reloadStylePresets = useCallback(async () => {
+    try {
+      const res = await selectionApi.fanChartStyles()
+      if (!res?.ok) return []
+      const data = res.data
+      const list = Array.isArray(data) ? data : (data?.results ?? [])
+      setStylePresets(list)
+      return list
+    } catch {
+      return []
+    }
+  }, [])
+
+  const reloadLayers = useCallback(async () => {
+    try {
+      const res = await selectionApi.fanChartLayers()
+      if (!res?.ok) return getRuntimeLayers()
+      const data = res.data
+      const list = Array.isArray(data) ? data : (data?.results ?? [])
+      const next = setRuntimeLayers(list)
+      setLayers(next)
+      return next
+    } catch {
+      return getRuntimeLayers()
+    }
+  }, [])
+
+  const reloadStylePurposes = useCallback(async () => {
+    try {
+      const res = await selectionApi.fanChartStylePurposes()
+      if (!res?.ok) return getRuntimeStylePurposes()
+      const data = res.data
+      const list = Array.isArray(data) ? data : (data?.results ?? [])
+      const next = setRuntimeStylePurposes(list)
+      setStylePurposes(next)
+      return next
+    } catch {
+      return getRuntimeStylePurposes()
+    }
+  }, [])
+
+  const reloadLayerPresets = useCallback(async () => {
+    try {
+      const res = await selectionApi.fanChartLayerPresets()
+      if (!res?.ok) return []
+      const data = res.data
+      const list = Array.isArray(data) ? data : (data?.results ?? [])
+      setLayerPresets(list)
+      return list
+    } catch {
+      return []
+    }
+  }, [])
+
+  useEffect(() => {
+    reloadStylePresets()
+    reloadStylePurposes()
+    reloadLayers()
+    reloadLayerPresets()
+  }, [reloadStylePresets, reloadStylePurposes, reloadLayers, reloadLayerPresets])
 
   useEffect(() => {
     const seq = ++chartsRequestSeq.current
@@ -441,7 +522,7 @@ export default function useFanChartData() {
     setLayerSettingsState(defaultLayerSettings())
     setAnnotationsState([])
     setSelectedPoint(null)
-    setActiveLayer('PRESSURE')
+    setActiveLayer(getLayerOrder()[0] || 'PRESSURE')
     setBackgroundImage(null)
     setBackgroundCalibration(null)
     setPendingBackgroundFile(null)
@@ -461,12 +542,17 @@ export default function useFanChartData() {
 
   function normalizeLoadedExtras(data, xDomain, yDomain) {
     const calibration = normalizeCalibration(data.background_calibration)
+    const formulaVars = getChartFormulaVars({
+      filters: data.filters,
+      product_external_id: data.product_external_id,
+    })
     let nextAxes = normalizeAxes(data.axes, {
       xDomain,
       yDomain,
       scaleType: data.scale_type ?? data.scaleType ?? 'log',
       xLabel: data.x_label,
       yLabel: data.y_label,
+      formulaVars,
     })
     // Тип шкалы первичных осей синхронизируем с калибровкой только когда
     // в сохранённом графике нет собственной конфигурации осей (legacy).
@@ -595,7 +681,11 @@ export default function useFanChartData() {
     setNetworkCurve(null)
     setOperatingPoint(null)
     setPendingNetwork(null)
-    setActiveLayer(prev => (typeof prev === 'string' ? prev : 'PRESSURE'))
+    setActiveLayer(prev => (
+      typeof prev === 'string' && getLayerOrder().includes(prev)
+        ? prev
+        : (getLayerOrder()[0] || 'PRESSURE')
+    ))
     // Синхронизируем выбранный график с нормализованными осями: для битых
     // старых log-осей (min<=0) поля графика тоже получают безопасные
     // положительные границы, а не остаются 0 до следующего сохранения.
@@ -767,6 +857,8 @@ export default function useFanChartData() {
       setSelectedChart({
         ...chart,
         filters: normalizeChartFilters(chart.filters),
+        style_links: chart.style_links && typeof chart.style_links === 'object'
+          ? chart.style_links : {},
         xDomain,
         yDomain,
         scaleType: chart.scale_type ?? chart.scaleType,
@@ -801,6 +893,8 @@ export default function useFanChartData() {
       const chartWithDomains = {
         ...data,
         filters: normalizeChartFilters(data.filters),
+        style_links: data.style_links && typeof data.style_links === 'object'
+          ? data.style_links : {},
         xDomain,
         yDomain,
         scaleType: data.scale_type,
@@ -875,6 +969,7 @@ export default function useFanChartData() {
       scaleType: selectedChart?.scaleType ?? selectedChart?.scale_type ?? 'log',
       xLabel: selectedChart?.x_label,
       yLabel: selectedChart?.y_label,
+      formulaVars: getChartFormulaVars(selectedChart),
     })
     setAxesState(normalized)
     const { xAxis, yAxis } = getPrimaryAxes(normalized)
@@ -1518,7 +1613,7 @@ export default function useFanChartData() {
           }
           return axis
         }),
-      })
+      }, { formulaVars: getChartFormulaVars(selectedChart) })
       setAxesState(nextAxes)
       const nextPrimary = getPrimaryAxes(nextAxes)
       const nextXAxis = nextPrimary.xAxis
@@ -1571,6 +1666,18 @@ export default function useFanChartData() {
       setCharts(prev => prev.map(c =>
         c.id === selectedChart.id ? { ...c, id: realId } : c
       ))
+      const pendingLinks = selectedChart.style_links && typeof selectedChart.style_links === 'object'
+        ? selectedChart.style_links : null
+      if (pendingLinks && Object.keys(pendingLinks).length) {
+        const linksRes = await selectionApi.fanChartSetStylesLinks(realId, pendingLinks)
+        if (linksRes?.ok) {
+          const payload = linksRes.data?.data ?? linksRes.data
+          const links = payload?.links ?? payload?.style_links ?? payload
+          if (links && typeof links === 'object') {
+            setSelectedChart(prev => (prev ? { ...prev, style_links: links } : prev))
+          }
+        }
+      }
       if (pendingBackgroundFile) {
         const upload = await selectionApi.fanChartUploadBackground(realId, pendingBackgroundFile)
         if (upload.ok) {
@@ -1598,6 +1705,7 @@ export default function useFanChartData() {
       scaleType: chart.scaleType ?? chart.scale_type ?? 'log',
       xLabel: chart.x_label,
       yLabel: chart.y_label,
+      formulaVars: getChartFormulaVars(chart),
     })
     const { xAxis, yAxis } = getPrimaryAxes(safeAxes)
     const safeBound = (axis, value, fallback, edge) => {
@@ -1668,7 +1776,7 @@ export default function useFanChartData() {
       display_factor_x: chart.display_factor_x ?? 1.0,
       display_factor_y: chart.display_factor_y ?? 1.0,
       axes: safeAxes,
-      layer_settings: layerSettings,
+      layer_settings: normalizeLayerSettings(layerSettings),
       background_calibration: backgroundCalibration ?? {},
       annotations: payloadAnnotations,
       curves: curves.map(c => (
@@ -1902,8 +2010,45 @@ export default function useFanChartData() {
     return { ok: true }
   }
 
+  const setChartStyleLink = async (purpose, presetId) => {
+    if (!selectedChart?.id) return { ok: false, error: 'График не выбран' }
+    const idValue = presetId == null || presetId === '' ? null : Number(presetId)
+    const prevLinks = selectedChart.style_links && typeof selectedChart.style_links === 'object'
+      ? selectedChart.style_links : {}
+    const nextLinks = { ...prevLinks }
+    if (idValue == null) delete nextLinks[purpose]
+    else nextLinks[purpose] = idValue
+    const isTemp = String(selectedChart.id).startsWith('new_')
+    if (isTemp) {
+      setSelectedChart(prev => (prev ? { ...prev, style_links: nextLinks } : prev))
+      return { ok: true, links: nextLinks }
+    }
+    const res = await selectionApi.fanChartSetStylesLinks(selectedChart.id, { [purpose]: idValue })
+    if (!res?.ok || res.data?.success === false) {
+      return { ok: false, error: res?.data?.error?.message || res?.data?.detail || 'Не удалось привязать стиль' }
+    }
+    const payload = res.data?.data ?? res.data
+    const links = payload?.links ?? payload?.style_links ?? payload
+    const resolvedLinks = links && typeof links === 'object' ? links : nextLinks
+    setSelectedChart(prev => (prev ? { ...prev, style_links: resolvedLinks } : prev))
+    return { ok: true, links: resolvedLinks }
+  }
+
+  const editorStyleInfo = resolveStyleForPurpose(
+    stylePresets,
+    selectedChart?.style_links,
+    'editor',
+  )
+  const editorStyle = editorStyleInfo?.style ?? null
+  const editorStylePreset = editorStyleInfo?.preset ?? null
+
   const handleChartCreated = (chart) => {
-    const withFilters = { ...chart, filters: normalizeChartFilters(chart.filters) }
+    const withFilters = {
+      ...chart,
+      filters: normalizeChartFilters(chart.filters),
+      style_links: chart.style_links && typeof chart.style_links === 'object'
+        ? chart.style_links : {},
+    }
     setCharts(prev => [...prev, withFilters])
     setShowCreateChart(false)
     handleSelectChart(withFilters)
@@ -2031,6 +2176,10 @@ export default function useFanChartData() {
   const scaleType = selectedChart?.scaleType ?? selectedChart?.scale_type ?? 'log'
   const scaleRatio = selectedChart?.scale_ratio ?? null
 
+  const formulaVars = useMemo(
+    () => getChartFormulaVars(selectedChart),
+    [selectedChart],
+  )
   const chartHeight = window.innerHeight - 340
   // Ширину поля больше не ограничиваем legacy scale_ratio: раньше он задавал
   // «портретную» ширину SVG (height / ratio) и график оставался маленьким
@@ -2075,6 +2224,10 @@ export default function useFanChartData() {
     xDomain, yDomain, scaleType, scaleRatio,
     chartWidth, chartHeight,
     plotScale, handlePlotScaleChange,
+    stylePresets, reloadStylePresets, setChartStyleLink, editorStyle, editorStylePreset,
+    formulaVars,
+    layers, reloadLayers, layerPresets, reloadLayerPresets,
+    stylePurposes, reloadStylePurposes,
 
     // Расширенное состояние
     axes, setAxes,

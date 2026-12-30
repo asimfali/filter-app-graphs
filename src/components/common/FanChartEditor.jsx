@@ -7,6 +7,13 @@ import ChartAxes from '../fanchart/ChartAxes'
 import AnnotationsLayer from '../fanchart/AnnotationsLayer'
 import LeaderLabel from '../fanchart/LeaderLabel'
 import {
+  applyStyleToAxes,
+  applyStyleToLayers,
+  getStyleAnnotationConfig,
+  styleLineDasharray,
+} from '../../pages/fanchart/stylePresets'
+import { applyLayerRegistryToLayers, getLayerLabel } from '../../pages/fanchart/layerRegistry'
+import {
   defaultLayerSettings,
   getLayerLabelFontSize,
   getLayerLabelLineWidth,
@@ -15,7 +22,6 @@ import {
   getLineTypeDasharray,
   normalizeAxes,
   isCurveLabelPlacement,
-  LAYER_LABELS,
 } from '../../pages/fanchart/chartConfig'
 import {
   axisScaleSpan,
@@ -155,22 +161,34 @@ export default function FanChartEditor({
   onBeforeEdit = null,
   onPlotScaleChange = null,
   snapEnabled = false,
+  chartStyle = null,
+  formulaVars = {},
 }) {
-  const resolvedAxes = useMemo(() => normalizeAxes(
-    axes?.items?.length ? axes : null,
-    {
-      xDomain: xDomainProp,
-      yDomain: yDomainProp,
-      scaleType,
-      xLabel,
-      yLabel,
-    },
-  ), [axes, xDomainProp, yDomainProp, scaleType, xLabel, yLabel])
+  const resolvedAxes = useMemo(() => {
+    const base = normalizeAxes(
+      axes?.items?.length ? axes : null,
+      {
+        xDomain: xDomainProp,
+        yDomain: yDomainProp,
+        scaleType,
+        xLabel,
+        yLabel,
+        formulaVars,
+      },
+    )
+    return chartStyle ? applyStyleToAxes(base, chartStyle) : base
+  }, [axes, xDomainProp, yDomainProp, scaleType, xLabel, yLabel, chartStyle, formulaVars])
 
-  const resolvedLayerSettings = useMemo(
-    () => layerSettings ?? defaultLayerSettings(),
-    [layerSettings],
+  const resolvedLayerSettings = useMemo(() => {
+    const base = applyLayerRegistryToLayers(layerSettings ?? defaultLayerSettings())
+    return chartStyle ? applyStyleToLayers(base, chartStyle) : base
+  }, [layerSettings, chartStyle])
+
+  const annotationStyle = useMemo(
+    () => getStyleAnnotationConfig(chartStyle),
+    [chartStyle],
   )
+  const curveLabelShowLeader = annotationStyle ? annotationStyle.showLeader !== false : true
 
   const rightMargin = useMemo(() => {
     const maxLabelLen = curves
@@ -312,15 +330,21 @@ export default function FanChartEditor({
   }, [innerW, innerH])
 
   const viewInfo = useMemo(
-    () => createViewScales(resolvedAxes, innerW, innerH, view),
-    [resolvedAxes, innerW, innerH, view],
+    () => createViewScales(resolvedAxes, innerW, innerH, view, formulaVars),
+    [resolvedAxes, innerW, innerH, view, formulaVars],
   )
   const { scales, baseScales } = viewInfo
   const { xAxis: primaryXAxis, yAxis: primaryYAxis } = getPrimaryAxes(resolvedAxes)
   const isViewZoomed = view.k > 1 || view.x0 !== 0 || view.y0 !== 0
   const primaryXScale = scales[primaryXAxis?.id]
   const primaryYScale = scales[primaryYAxis?.id]
-  const measureText = useMemo(() => createTextMeasurer(), [])
+  const styleFontFamily = typeof resolvedAxes.style?.font_family === 'string'
+    ? resolvedAxes.style.font_family
+    : ''
+  const measureText = useMemo(
+    () => createTextMeasurer(styleFontFamily || undefined),
+    [styleFontFamily],
+  )
 
   const getCurveScales = useCallback((curveType) => {
     const { xAxis, yAxis } = getLayerAxes(resolvedAxes, curveType)
@@ -713,7 +737,7 @@ export default function FanChartEditor({
     }
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [curves, resolvedAxes, scales, resolvedLayerSettings, innerW, innerH, curveLabelOverrides])
+  }, [curves, resolvedAxes, scales, resolvedLayerSettings, innerW, innerH, curveLabelOverrides, curveLabelShowLeader])
 
   const lastLayoutRequestRef = useRef(null)
 
@@ -811,7 +835,7 @@ export default function FanChartEditor({
         labelX: labelPx.x,
         labelY: labelPx.y,
         manual: fixed,
-        showLeader: true,
+        showLeader: curveLabelShowLeader,
       })
     }
 
@@ -854,7 +878,7 @@ export default function FanChartEditor({
         labelX: labelPx.x,
         labelY: labelPx.y,
         manual: fixed,
-        showLeader: a.show_leader !== false,
+        showLeader: curveLabelShowLeader && a.show_leader !== false,
       })
     }
 
@@ -959,7 +983,8 @@ export default function FanChartEditor({
     })
     // Запускаем только по новому запросу из панели, не на каждое изменение данных.
   }, [layoutRequest, onLayoutApply, curves, annotations, resolvedAxes, resolvedLayerSettings,
-    activeLayer, margin, innerW, innerH, width, height, getBaseCurveScales, measureText])
+    activeLayer, margin, innerW, innerH, width, height, getBaseCurveScales, measureText,
+    curveLabelShowLeader])
 
   const handleCurveLabelMouseDown = (e, pos) => {
     if (!onCurveLabelMove || pos.locked || traceMode || ocrPickMode || e.button !== 0) return
@@ -1129,7 +1154,12 @@ export default function FanChartEditor({
   return (
     <div
       className="bg-white rounded-xl border border-gray-200 p-2 relative shrink-0"
-      style={{ width: renderWidth + 18 }}
+      style={{
+        width: renderWidth + 18,
+        ...(chartStyle?.canvas?.background
+          ? { backgroundColor: chartStyle.canvas.background }
+          : {}),
+      }}
     >
       <div className="absolute top-3 right-3 z-10 flex items-center gap-1">
         <button
@@ -1219,26 +1249,41 @@ export default function FanChartEditor({
             data-chart-content="true"
             pointerEvents={traceMode && !ocrPickMode ? 'none' : undefined}
           >
-          {!traceMode && (
-            <g pointerEvents="none">
-              <GridRows scale={primaryYScale} width={innerW}
-                stroke="#e5e7eb" strokeDasharray="3,3"
-                strokeWidth={resolvedAxes.style?.grid_minor_width ?? 0.5}
-                tickValues={gridYTicks.minor} />
-              <GridColumns scale={primaryXScale} height={innerH}
-                stroke="#e5e7eb" strokeDasharray="3,3"
-                strokeWidth={resolvedAxes.style?.grid_minor_width ?? 0.5}
-                tickValues={gridXTicks.minor} />
-              <GridRows scale={primaryYScale} width={innerW}
-                stroke="#d1d5db" strokeDasharray="3,3"
-                strokeWidth={resolvedAxes.style?.grid_major_width ?? 1}
-                tickValues={gridYTicks.major} />
-              <GridColumns scale={primaryXScale} height={innerH}
-                stroke="#d1d5db" strokeDasharray="3,3"
-                strokeWidth={resolvedAxes.style?.grid_major_width ?? 1}
-                tickValues={gridXTicks.major} />
-            </g>
-          )}
+          {!traceMode && (() => {
+            const gs = resolvedAxes.style ?? {}
+            const minorColor = gs.grid_minor_color || '#e5e7eb'
+            const majorColor = gs.grid_major_color || '#d1d5db'
+            const minorDash = styleLineDasharray(gs.grid_minor_line_type)
+            const majorDash = styleLineDasharray(gs.grid_major_line_type)
+            const gridOpacity = Number.isFinite(Number(gs.grid_opacity))
+              ? Number(gs.grid_opacity) : 1
+            const showMinorGrid = gs.grid_show_minor !== false
+            const minorWidth = Math.max(1, Number(gs.grid_minor_width) || 0.5)
+            return (
+              <g pointerEvents="none" opacity={gridOpacity}>
+                {showMinorGrid && (
+                  <>
+                    <GridRows scale={primaryYScale} width={innerW}
+                      stroke={minorColor} strokeDasharray={minorDash || undefined}
+                      strokeWidth={minorWidth}
+                      tickValues={gridYTicks.minor} />
+                    <GridColumns scale={primaryXScale} height={innerH}
+                      stroke={minorColor} strokeDasharray={minorDash || undefined}
+                      strokeWidth={minorWidth}
+                      tickValues={gridXTicks.minor} />
+                  </>
+                )}
+                <GridRows scale={primaryYScale} width={innerW}
+                  stroke={majorColor} strokeDasharray={majorDash || undefined}
+                  strokeWidth={gs.grid_major_width ?? 1}
+                  tickValues={gridYTicks.major} />
+                <GridColumns scale={primaryXScale} height={innerH}
+                  stroke={majorColor} strokeDasharray={majorDash || undefined}
+                  strokeWidth={gs.grid_major_width ?? 1}
+                  tickValues={gridXTicks.major} />
+              </g>
+            )
+          })()}
 
           {(!traceMode || traceShowCurves) && visibleCurves.map((curve, ci) => {
             const color = curveColor(curve)
@@ -1273,7 +1318,7 @@ export default function FanChartEditor({
                 const rect = svgRef.current?.getBoundingClientRect()
                 if (rect) {
                   setCurveTooltip({
-                    label: curve.label || LAYER_LABELS[curve.curve_type] || curve.curve_type,
+                    label: curve.label || getLayerLabel(curve.curve_type, curve.curve_type),
                     color,
                     x: e.clientX - rect.left,
                     y: e.clientY - rect.top - 10,
@@ -1511,6 +1556,7 @@ export default function FanChartEditor({
                 plotWidth={innerW}
                 plotHeight={innerH}
                 zoomed={isViewZoomed}
+                styleConfig={annotationStyle}
               />
             </g>
           )}
@@ -1518,7 +1564,7 @@ export default function FanChartEditor({
           {/* Автоматические метки кривых — вне clipPath, чтобы не обрезались
               границей сетки и могли выходить в поля графика; подпись можно
               перетаскивать мышью (позиция сохраняется в графике) */}
-          {!traceMode && (
+          {!traceMode && annotationStyle?.showCurveLabels !== false && (
           <g data-chart-labels="true" pointerEvents="none">
             {labelPositions.map(pos => {
               const isActive = activeCurveId != null && String(pos.id) === String(activeCurveId)
@@ -1530,7 +1576,7 @@ export default function FanChartEditor({
                 labelY: pos.labelScreenY,
                 anchorX: pos.anchorSx,
                 anchorY: pos.anchorSy,
-                showLeader: true,
+                showLeader: curveLabelShowLeader,
                 measureText,
               })
               if (
@@ -1561,11 +1607,15 @@ export default function FanChartEditor({
                     labelY={pos.labelScreenY}
                     anchorX={pos.anchorSx}
                     anchorY={pos.anchorSy}
-                    showLeader
+                    showLeader={curveLabelShowLeader}
                     geometry={geometry}
                     measureText={measureText}
-                    backingOpacity={0.9}
+                    backingOpacity={annotationStyle?.labelBackgroundOpacity ?? 0.9}
+                    backingFill={annotationStyle?.labelBackground || 'white'}
                     lineWidth={pos.lineWidth}
+                    fontFamily={annotationStyle?.fontFamily || styleFontFamily}
+                    showLeaderPoint={Boolean(annotationStyle?.showLeaderPoint)}
+                    leaderPoint={annotationStyle?.leaderPoint || null}
                   />
                   {canDrag && (
                     <>
@@ -1620,6 +1670,7 @@ export default function FanChartEditor({
               innerH={innerH}
               margin={margin}
               primaryIds={{ x: resolvedAxes.primary_x, y: resolvedAxes.primary_y }}
+              measureText={measureText}
             />
           </g>
         </g>

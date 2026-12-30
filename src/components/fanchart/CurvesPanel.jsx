@@ -1,11 +1,10 @@
 /* eslint-disable react/prop-types */
 import {
-  CURVE_TYPE_ORDER,
-  LAYER_LABELS,
   ensureCurveLabel,
   getCurveLabelPlaceholder,
   getLayerPrefix,
 } from '../../pages/fanchart/chartConfig'
+import { getLayerLabel, getLayerOrder } from '../../pages/fanchart/layerRegistry'
 import ExactNumberInput from '../common/ExactNumberInput'
 
 export default function CurvesPanel({
@@ -38,7 +37,7 @@ export default function CurvesPanel({
                     bg-gray-50 dark:bg-neutral-800 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wide truncate">
-          Кривые: {LAYER_LABELS[activeLayer] ?? activeLayer}
+          Кривые: {getLayerLabel(activeLayer, activeLayer)}
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <button
@@ -81,7 +80,7 @@ export default function CurvesPanel({
                       style={{ backgroundColor: c.color || layerSettings?.layers?.[c.curve_type]?.color || '#1d4ed8' }} />
                     <span className="truncate flex-1">{c.label || c.curve_type}</span>
                     <span className="text-[10px] text-gray-400 truncate max-w-24">
-                      {LAYER_LABELS[c.curve_type] ?? c.curve_type}
+                      {getLayerLabel(c.curve_type, c.curve_type)}
                     </span>
                     <span className="text-[10px] text-gray-400 shrink-0">{c.points?.length ?? 0} т.</span>
                   </button>
@@ -199,8 +198,8 @@ export default function CurvesPanel({
               title="Слой / тип кривой"
               className="text-[11px] bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700 rounded px-1 py-1 text-gray-600 dark:text-gray-300"
             >
-              {CURVE_TYPE_ORDER.map(type => (
-                <option key={type} value={type}>{LAYER_LABELS[type] ?? type}</option>
+              {getLayerOrder().map(type => (
+                <option key={type} value={type}>{getLayerLabel(type, type)}</option>
               ))}
             </select>
             <select

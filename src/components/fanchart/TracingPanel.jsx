@@ -1,7 +1,7 @@
 /* eslint-disable react/prop-types */
 import { useRef, useState } from 'react'
 import { dataToImagePixel, imagePixelToLayerData } from '../../pages/fanchart/chartMath'
-import { CURVE_TYPE_ORDER, LAYER_LABELS } from '../../pages/fanchart/chartConfig'
+import { getLayerLabel, getLayerOrder } from '../../pages/fanchart/layerRegistry'
 import { loadImagePixels, traceCurvePoints, traceCurvePointsBatch } from '../../pages/fanchart/imageTracing'
 
 export default function TracingPanel({
@@ -217,7 +217,7 @@ export default function TracingPanel({
           {!canStart
             ? 'Нужна подложка с калибровкой'
             : !activeCurveId
-              ? `Трассировка по подложке (создаст кривую в слое: ${LAYER_LABELS[activeLayerType] ?? activeLayerType})`
+              ? `Трассировка по подложке (создаст кривую в слое: ${getLayerLabel(activeLayerType, activeLayerType)})`
               : `Трассировка → ${activeCurveLabel || 'выбранная кривая'}`}
         </span>
       </div>
@@ -246,8 +246,8 @@ export default function TracingPanel({
               className="text-[11px] rounded border border-gray-200 dark:border-gray-700
                 bg-white dark:bg-neutral-900 text-gray-700 dark:text-gray-200 px-1.5 py-0.5"
             >
-              {CURVE_TYPE_ORDER.map(type => (
-                <option key={type} value={type}>{LAYER_LABELS[type] ?? type}</option>
+              {getLayerOrder().map(type => (
+                <option key={type} value={type}>{getLayerLabel(type, type)}</option>
               ))}
             </select>
           </label>
@@ -303,7 +303,7 @@ export default function TracingPanel({
             type="button"
             onClick={handleApplyBatch}
             disabled={!canApplyBatch}
-            title={`Создать новые кривые в слое: ${LAYER_LABELS[activeLayerType] ?? activeLayerType}`}
+            title={`Создать новые кривые в слое: ${getLayerLabel(activeLayerType, activeLayerType)}`}
             className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg disabled:opacity-50"
           >
             Применить{canApplyBatch ? ` (${batchFoundCount})` : ''}
@@ -358,8 +358,8 @@ export default function TracingPanel({
               className="text-[11px] rounded border border-gray-200 dark:border-gray-700
                 bg-white dark:bg-neutral-900 text-gray-700 dark:text-gray-200 px-1.5 py-0.5"
             >
-              {CURVE_TYPE_ORDER.map(type => (
-                <option key={type} value={type}>{LAYER_LABELS[type] ?? type}</option>
+              {getLayerOrder().map(type => (
+                <option key={type} value={type}>{getLayerLabel(type, type)}</option>
               ))}
             </select>
           </label>
@@ -425,7 +425,7 @@ export default function TracingPanel({
           className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg disabled:opacity-50"
         >
           {!activeCurveId
-            ? `Применить (создать: ${LAYER_LABELS[activeLayerType] ?? activeLayerType})`
+            ? `Применить (создать: ${getLayerLabel(activeLayerType, activeLayerType)})`
             : 'Применить'}
           {preview?.length ? ` (${preview.length} т.)` : ''}
         </button>

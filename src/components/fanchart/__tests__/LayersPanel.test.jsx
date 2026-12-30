@@ -1,49 +1,64 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import LayersPanel from '../LayersPanel'
 import { defaultLayerSettings } from '../../../pages/fanchart/chartConfig'
+import { resetRuntimeLayers, setRuntimeLayers } from '../../../pages/fanchart/layerRegistry'
 
-describe('LayersPanel — настройки префикса, суффикса и толщины линий', () => {
-  it('показывает и сохраняет префикс, суффикс и толщину слоя', () => {
+afterEach(() => {
+  resetRuntimeLayers()
+})
+
+describe('LayersPanel — видимость, блокировка и порядок слоёв', () => {
+  it('показывает слои из настроек и меняет видимость/блокировку/порядок', () => {
     const onChange = vi.fn()
     render(
       <LayersPanel
         layerSettings={defaultLayerSettings()}
         activeLayer="POWER"
-        curves={[]}
+        curves={[{ id: 1, curve_type: 'POWER' }]}
         onChange={onChange}
+        onSelectLayer={vi.fn()}
       />,
     )
-    const prefixInputs = screen.getAllByTitle(/Префикс меток/)
-    const suffixInputs = screen.getAllByTitle(/Суффикс\/единицы/)
-    const widthInputs = screen.getAllByTitle(/Толщина линий слоя/)
-    const fontInputs = screen.getAllByTitle(/Высота шрифта меток/)
-    const labelWidthInputs = screen.getAllByTitle(/Толщина линий выносок/)
-    const lineTypeSelects = screen.getAllByTitle('Тип линии слоя')
 
-    // POWER — третий слой в порядке CURVE_TYPE_ORDER
-    expect(prefixInputs[2].value).toBe('Nу=')
-    expect(suffixInputs[2].value).toBe('кВт')
-    expect(Number(widthInputs[2].value)).toBe(2.5)
-    expect(lineTypeSelects[2].value).toBe('solid')
-    expect(Number(fontInputs[2].value)).toBe(10)
-    expect(Number(labelWidthInputs[2].value)).toBe(0.75)
+    expect(screen.getByText(/Мощность Nu\(Q\)/)).toBeTruthy()
+    expect(screen.getByText(/Давление Pv\(Q\)/)).toBeTruthy()
 
-    fireEvent.change(suffixInputs[2], { target: { value: ' Вт' } })
-    expect(onChange).toHaveBeenCalled()
-    const next = onChange.mock.calls.at(-1)[0]
-    expect(next.layers.POWER.suffix).toBe(' Вт')
+    // Видимость POWER: кнопка «Скрыть слой» → visible=false
+    const hideButtons = screen.getAllByTitle('Скрыть слой')
+    fireEvent.click(hideButtons[2])
+    const hiddenPayload = onChange.mock.calls.at(-1)[0]
+    expect(hiddenPayload.layers.POWER.visible).toBe(false)
 
-    fireEvent.change(widthInputs[2], { target: { value: '5' } })
-    expect(onChange.mock.calls.at(-1)[0].layers.POWER.line_width).toBe(5)
+    const lockButtons = screen.getAllByTitle('Заблокировать слой')
+    fireEvent.click(lockButtons[2])
+    expect(onChange.mock.calls.at(-1)[0].layers.POWER.locked).toBe(true)
 
-    fireEvent.change(lineTypeSelects[2], { target: { value: 'dashed' } })
-    expect(onChange.mock.calls.at(-1)[0].layers.POWER.line_type).toBe('dashed')
+    const downButtons = screen.getAllByTitle('Ниже')
+    fireEvent.click(downButtons[2])
+    const reordered = onChange.mock.calls.at(-1)[0]
+    expect(reordered.order[3]).toBe('POWER')
+    expect(reordered.order[2]).toBe('TIP_SPEED')
+  })
 
-    fireEvent.change(fontInputs[2], { target: { value: '16' } })
-    expect(onChange.mock.calls.at(-1)[0].layers.POWER.label_font_size).toBe(16)
-
-    fireEvent.change(labelWidthInputs[2], { target: { value: '1.5' } })
-    expect(onChange.mock.calls.at(-1)[0].layers.POWER.label_line_width).toBe(1.5)
+  it('показывает только слои из справочника БД, даже если в layer_settings остались старые коды', () => {
+    setRuntimeLayers([
+      { id: 1, code: 'PRESSURE', name: 'Давление Pv(Q)', color: '#111827', sort_order: 0 },
+      { id: 2, code: 'EFFICIENCY', name: 'КПД η(Q)', color: '#16a34a', sort_order: 1 },
+      { id: 3, code: 'POWER', name: 'Мощность Nu(Q)', color: '#0072b6', sort_order: 2 },
+    ])
+    render(
+      <LayersPanel
+        layerSettings={defaultLayerSettings()}
+        activeLayer="PRESSURE"
+        curves={[]}
+        onChange={vi.fn()}
+      />,
+    )
+    expect(screen.getByText(/Давление Pv\(Q\)/)).toBeTruthy()
+    expect(screen.getByText(/КПД η\(Q\)/)).toBeTruthy()
+    expect(screen.getByText(/Мощность Nu\(Q\)/)).toBeTruthy()
+    expect(screen.queryByText(/Окружная скорость/)).toBeNull()
+    expect(screen.queryByText(/^Сеть/)).toBeNull()
   })
 })

@@ -143,7 +143,7 @@ function buildPiecewiseAxisScale(axis, innerW, innerH, view) {
   return scale
 }
 
-export function createBaseScales(axes, innerW, innerH) {
+export function createBaseScales(axes, innerW, innerH, formulaVars = {}) {
   const scales = {}
   const items = axes?.items ?? []
   const derivedAxes = []
@@ -166,7 +166,7 @@ export function createBaseScales(axes, innerW, innerH) {
   for (const axis of derivedAxes) {
     const baseAxis = getAxisById(axes, axis.derived?.base_axis)
     const baseScale = baseAxis ? scales[baseAxis.id] : null
-    const transform = baseScale ? createDerivedTransform(axis, baseAxis) : null
+    const transform = baseScale ? createDerivedTransform(axis, baseAxis, formulaVars) : null
     const range = isXAxis(axis) ? [0, innerW] : [innerH, 0]
     if (baseScale && transform && !transform.error) {
       const scale = value => baseScale(transform.inverse(value))
@@ -220,8 +220,8 @@ export function panView(view, innerW, innerH, dxScreen, dyScreen) {
  * Строит видимые шкалы для осей с учётом zoom/pan.
  * Возвращает { scales, baseScales, domains } где scales[id] — функция с .invert.
  */
-export function createViewScales(axes, innerW, innerH, view) {
-  const baseScales = createBaseScales(axes, innerW, innerH)
+export function createViewScales(axes, innerW, innerH, view, formulaVars = {}) {
+  const baseScales = createBaseScales(axes, innerW, innerH, formulaVars)
   const v = clampView(view, innerW, innerH)
   const w = innerW / v.k
   const h = innerH / v.k
@@ -265,7 +265,7 @@ export function createViewScales(axes, innerW, innerH, view) {
     const baseAxis = getAxisById(axes, axis.derived?.base_axis)
     const baseVisible = baseAxis ? scales[baseAxis.id] : null
     const baseDomain = baseAxis ? domains[baseAxis.id] : null
-    const transform = baseAxis ? createDerivedTransform(axis, baseAxis) : null
+    const transform = baseAxis ? createDerivedTransform(axis, baseAxis, formulaVars) : null
     if (baseVisible && baseDomain && transform && !transform.error) {
       const min = transform.evaluate(baseDomain[0])
       const max = transform.evaluate(baseDomain[1])

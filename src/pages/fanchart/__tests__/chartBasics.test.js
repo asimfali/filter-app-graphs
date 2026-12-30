@@ -52,6 +52,16 @@ describe('chartConfig — нормализация', () => {
       axis_line_width: 1, grid_major_width: 1, grid_minor_width: 0.5,
       axis_arrow_length: 8, axis_arrow_width: 7,
       axis_label_font_size: 12, axis_tick_font_size: 10,
+      axis_show_arrows: true, axis_tick_size: 4, axis_tick_width: 1,
+      axis_color: '', axis_label_color: '', axis_tick_color: '',
+      grid_major_color: '#d1d5db', grid_minor_color: '#e5e7eb',
+      grid_opacity: 1, grid_major_line_type: 'dashed',
+      grid_minor_line_type: 'dashed', font_family: '',
+      axis_label_distance: null, axis_sublabel_distance: null,
+      hide_ticks_under_axis_label: false, hide_ticks_under_axis_sublabel: false,
+      axis_label_overrides: {},
+      axis_spacing_x: 44, axis_spacing_y: 52,
+      axis_show_minor_ticks: true, axis_minor_tick_size: 2, grid_show_minor: true,
     })
     const styled = normalizeAxes({
       ...axes,

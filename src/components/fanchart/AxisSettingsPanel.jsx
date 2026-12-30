@@ -2,16 +2,17 @@
 import { useState, useEffect, useMemo } from 'react'
 import { X_UNITS, Y_UNITS } from '../../pages/fanchart/constants'
 import {
-  CURVE_TYPE_ORDER,
-  LAYER_LABELS,
   normalizeAxes,
 } from '../../pages/fanchart/chartConfig'
+import { getLayerLabel, getLayerOrder } from '../../pages/fanchart/layerRegistry'
 import { axisScaleSpan, getPrimaryAxes, isXAxis, isYAxis, formatTick } from '../../pages/fanchart/chartMath'
 import { createDerivedTransform } from '../../pages/fanchart/axisTransform'
 import Field from './Field'
 import ExactNumberInput from '../common/ExactNumberInput'
 import ConfirmModal from '../common/ConfirmModal'
 import { parseLocaleNumber } from '../../utils/localeNumber'
+
+const EMPTY_FORMULA_VARS = {}
 
 function axisLabel(axis) {
   if (!axis) return ''
@@ -80,6 +81,7 @@ function effectiveScaleRatio(primaryAxes, chart) {
 
 export default function AxisSettingsPanel({
   chart, axes, layerSettings, onApply, onApplyAll, applyAllCount = null, plotScale = null,
+  formulaVars = EMPTY_FORMULA_VARS,
 }) {
   const displayDomains = useMemo(() => chartDisplayDomains(chart), [chart])
   const resolvedAxesProp = useMemo(() => normalizeAxes(
@@ -90,8 +92,9 @@ export default function AxisSettingsPanel({
       scaleType: chart?.scale_type ?? chart?.scaleType ?? 'log',
       xLabel: chart?.x_label,
       yLabel: chart?.y_label,
+      formulaVars,
     },
-  ), [axes, chart, displayDomains])
+  ), [axes, chart, displayDomains, formulaVars])
 
   const primary = useMemo(() => getPrimaryAxes(resolvedAxesProp), [resolvedAxesProp])
   const boundsFromPrimary = (prim = primary, domains = displayDomains) => ({
@@ -228,7 +231,9 @@ export default function AxisSettingsPanel({
         if (a.id !== id) return a
         if (!enabled) {
           const baseAxis = prev.items.find(x => x.id === a.derived?.base_axis)
-          const transform = a.derived && baseAxis ? createDerivedTransform(a, baseAxis) : null
+          const transform = a.derived && baseAxis
+            ? createDerivedTransform(a, baseAxis, formulaVars)
+            : null
           const rest = { ...a }
           delete rest.derived
           return transform && !transform.error
@@ -276,7 +281,11 @@ export default function AxisSettingsPanel({
       const derivedScaleType = baseAxis.scale_type === 'piecewise'
         ? (baseAxis.piecewise?.high_scale_type ?? 'log')
         : baseAxis.scale_type
-      const transform = createDerivedTransform({ ...axis, scale_type: derivedScaleType }, baseAxis)
+      const transform = createDerivedTransform(
+        { ...axis, scale_type: derivedScaleType },
+        baseAxis,
+        formulaVars,
+      )
       if (!transform || transform.error) {
         return transform?.error || `Ошибка пересчёта оси «${axis.label || axis.id}»`
       }
@@ -431,6 +440,7 @@ export default function AxisSettingsPanel({
     let normalized = normalizeAxes(next, {
       xDomain: [xMin, xMax], yDomain: [yMin, yMax], scaleType: yScaleType,
       xLabel: form.xLabel, yLabel: form.yLabel,
+      formulaVars,
     })
     if (forceFit) {
       const availW = Number(plotScale?.availW)
@@ -685,19 +695,31 @@ export default function AxisSettingsPanel({
   }
 
   const handleApplyAll = () => {
-    // Массово копируем оформление (цвета, шрифты, толщины линий) и масштабы
-    // (соотношение X:Y и общий масштаб). Диапазоны, подписи, шаг/границы шкал,
-    // подложка, калибровка и метаданные каждого графика остаются своими.
+    // Массово копируем оформление (цвета, шрифты, толщины линий), структуру
+    // осей (дополнительные оси и формулы пересчёта) и масштабы (соотношение
+    // X:Y и общий масштаб). Диапазоны/подписи первичных осей, подложка,
+    // калибровка и метаданные каждого графика остаются своими.
     setAxesError(null)
     const parsedScale = parseScaleFields()
     if (parsedScale.error) {
       setAxesError(parsedScale.error)
       return
     }
+    const rawError = validateRawAxes(axesConfig)
+    if (rawError) {
+      setAxesError(rawError)
+      return
+    }
+    const derivedError = validateDerivedAxes(axesConfig)
+    if (derivedError) {
+      setAxesError(derivedError)
+      return
+    }
     const availW = Number(plotScale?.availW)
     const availH = Number(plotScale?.availH)
     setPendingApplyAll({
       axesStyle: buildAxisStyle(),
+      sourceAxes: axesConfig,
       layerSettings,
       scaleSettings: {
         ratio: parsedScale.scaleRatio,
@@ -1004,7 +1026,7 @@ export default function AxisSettingsPanel({
               ? axesConfig.items.find(a => a.id === axis.derived.base_axis)
               : null
             const derivedPreview = axis.derived && baseAxis
-              ? createDerivedTransform({ ...axis, scale_type: baseAxis.scale_type }, baseAxis)
+              ? createDerivedTransform({ ...axis, scale_type: baseAxis.scale_type }, baseAxis, formulaVars)
               : null
             return (
               <div key={axis.id} className="flex flex-wrap items-end gap-2 p-2 rounded-lg bg-white dark:bg-neutral-900 border border-gray-200 dark:border-gray-700">
@@ -1187,7 +1209,8 @@ export default function AxisSettingsPanel({
                 {axis.derived && (
                   <div className="w-full flex flex-wrap items-end gap-2 pt-1 border-t border-gray-100 dark:border-neutral-800">
                     <div className="text-[10px] text-gray-400 pb-1.5">
-                      из основной оси: {baseAxis?.label || baseAxis?.id || '—'} · x — значение основной оси, t — температура этой оси, t0 — температура основной оси, °C
+                      из основной оси: {baseAxis?.label || baseAxis?.id || '—'} · x — значение основной оси, t — температура этой оси,
+                      t0 — температура основной оси, D (Dрк) — диаметр РК графика, °C
                     </div>
                     <div className="space-y-1 flex-1 min-w-48">
                       <label className="text-[10px] text-gray-400">Формула y = f(x, t, t0)</label>
@@ -1266,14 +1289,14 @@ export default function AxisSettingsPanel({
         <div className="pt-1 space-y-1">
           <div className="text-[10px] text-gray-400 uppercase tracking-wide">Привязка слоёв к осям</div>
           <div className="flex flex-wrap gap-3">
-            {CURVE_TYPE_ORDER.map(layerType => {
+            {getLayerOrder().map(layerType => {
               const pair = axesConfig.layer_axes?.[layerType] ?? {
                 x_axis: axesConfig.primary_x, y_axis: axesConfig.primary_y,
               }
               return (
                 <div key={layerType} className="flex items-center gap-1 text-xs">
                   <span className="text-gray-500 dark:text-gray-400">
-                    {LAYER_LABELS[layerType] ?? layerType}:
+                    {getLayerLabel(layerType, layerType)}:
                   </span>
                   <select
                     value={pair.x_axis}
@@ -1304,7 +1327,7 @@ export default function AxisSettingsPanel({
       </div>
       {pendingApplyAll && (
         <ConfirmModal
-          message={`Применить оформление (цвета, шрифты, толщины линий) и масштабы (соотношение X:Y и общий масштаб) ко всем графикам списка${applyAllCount != null ? ` (${applyAllCount} шт.)` : ''}? Диапазоны осей, подписи, подложка, калибровка и метаданные не изменятся. Изменения сразу сохранятся и затронут работу других пользователей.`}
+          message={`Применить оформление (цвета, шрифты, толщины линий), структуру осей (дополнительные оси и формулы пересчёта) и масштабы (соотношение X:Y и общий масштаб) ко всем графикам списка${applyAllCount != null ? ` (${applyAllCount} шт.)` : ''}? Диапазоны и подписи первичных осей, подложка, калибровка и метаданные не изменятся. Изменения сразу сохранятся и затронут работу других пользователей.`}
           danger
           onConfirm={confirmApplyAll}
           onCancel={() => setPendingApplyAll(null)}
