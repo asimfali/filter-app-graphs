@@ -372,3 +372,61 @@ describe('labelLayout — автоматическая раскладка', () =
     expect(short.geometry.boxW).toBeLessThan(wide.geometry.boxW)
   })
 })
+
+describe('labelLayout — badge-плашка', () => {
+  const common = {
+    text: 'n=1380 об/мин',
+    fontSize: 20,
+    labelX: 100,
+    labelY: 80,
+    anchorX: 100,
+    anchorY: 150,
+    showLeader: true,
+  }
+
+  it('badge: поля 6/3, без полки, лидер к ближайшей точке края плашки', () => {
+    const geometry = computeLabelGeometry({ ...common, variant: 'badge' })
+    expect(geometry.variant).toBe('badge')
+    expect(geometry.shelf).toBeNull()
+    expect(geometry.boxX).toBe(94)
+    expect(geometry.boxW).toBe(geometry.textWidth + 12)
+    expect(geometry.boxH).toBeCloseTo(geometry.fontHeight + 6)
+    expect(geometry.boxY).toBeCloseTo(80 - geometry.fontHeight / 2 - 3)
+    // Якорь строго под плашкой — лидер приходит в середину нижнего края.
+    expect(geometry.leader).toEqual({
+      x1: 100,
+      y1: 150,
+      x2: 100,
+      y2: geometry.boxY + geometry.boxH,
+    })
+  })
+
+  it('shelf сохраняет прежнюю геометрию с полкой', () => {
+    const geometry = computeLabelGeometry({ ...common, variant: 'shelf' })
+    expect(geometry.variant).toBe('shelf')
+    expect(geometry.shelf).toBeTruthy()
+    expect(geometry.boxX).toBe(97)
+    expect(geometry.boxW).toBe(geometry.textWidth + 6)
+    expect(geometry.boxH).toBeCloseTo(geometry.fontHeight + 4 + 3)
+    expect(geometry.shelf.y1).toBeCloseTo(80 + geometry.fontHeight / 2 + 2)
+  })
+
+  it('автораскладка badge использует увеличенные боковые поля и не резервирует полку', () => {
+    const items = [{
+      id: 'a',
+      text: 'η=0,75',
+      fontSize: 10,
+      anchorX: 120,
+      anchorY: 120,
+      showLeader: true,
+    }]
+    const bounds = { left: 0, top: 0, right: 600, bottom: 400 }
+    const badge = layoutLabels({ items, bounds, variant: 'badge' })[0]
+    const shelf = layoutLabels({ items, bounds, variant: 'shelf' })[0]
+    expect(badge.geometry.variant).toBe('badge')
+    expect(badge.geometry.shelf).toBeNull()
+    expect(badge.geometry.boxW).toBeCloseTo(shelf.geometry.boxW + 6)
+    expect(badge.geometry.boxH).toBeCloseTo(shelf.geometry.boxH - 1)
+    expect(badge.geometry.textBaselineY).toBeCloseTo(badge.labelY)
+  })
+})

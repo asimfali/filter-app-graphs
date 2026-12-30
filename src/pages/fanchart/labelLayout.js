@@ -5,6 +5,9 @@
 export const LABEL_PAD_X = 3
 export const LABEL_PAD_Y = 2
 export const LABEL_SHELF_GAP = 2
+export const BADGE_PAD_X = 6
+export const BADGE_PAD_Y = 3
+export const BADGE_CORNER_RADIUS = 6
 export const LABEL_FONT_HEIGHT_FACTOR = 1.15
 export const MIN_LEADER_LENGTH_PX = 14
 export const MIN_LEADER_SLOPE_PX = 4
@@ -100,16 +103,27 @@ function measureLabelVertical(text, fontSize, measureText) {
   return null
 }
 
-function getLabelSize(text, fontSize, showLeader, measureText) {
+function nearestPointOnRect(x, y, rect) {
+  return {
+    x: Math.max(rect.x, Math.min(x, rect.x + rect.width)),
+    y: Math.max(rect.y, Math.min(y, rect.y + rect.height)),
+  }
+}
+
+function getLabelSize(text, fontSize, showLeader, measureText, variant = 'shelf') {
+  const isBadge = variant === 'badge'
+  const padX = isBadge ? BADGE_PAD_X : LABEL_PAD_X
+  const padY = isBadge ? BADGE_PAD_Y : LABEL_PAD_Y
   const textWidth = measureLabelWidth(text, fontSize, measureText)
   const vertical = measureLabelVertical(text, fontSize, measureText)
   const fontHeight = vertical
     ? vertical.ascent + vertical.descent
     : fontSize * LABEL_FONT_HEIGHT_FACTOR
-  const width = textWidth + LABEL_PAD_X * 2
-  const height = fontHeight + LABEL_PAD_Y * 2
-    + (showLeader ? LABEL_SHELF_GAP + 1 : 0)
-  return { textWidth, fontHeight, width, height, vertical }
+  const width = textWidth + padX * 2
+  // У badge нет полки, поэтому и резервировать под неё высоту не нужно.
+  const height = fontHeight + padY * 2
+    + (!isBadge && showLeader ? LABEL_SHELF_GAP + 1 : 0)
+  return { textWidth, fontHeight, width, height, vertical, padX, padY }
 }
 
 /**
@@ -125,14 +139,16 @@ export function computeLabelGeometry({
   anchorY = labelY,
   showLeader = true,
   measureText = null,
+  variant = 'shelf',
 }) {
-  const size = getLabelSize(text, fontSize, showLeader !== false, measureText)
+  const isBadge = variant === 'badge'
+  const size = getLabelSize(text, fontSize, showLeader !== false, measureText, variant)
   const lx = finiteNumber(labelX, 0)
   const ly = finiteNumber(labelY, 0)
   const ax = finiteNumber(anchorX, lx)
   const ay = finiteNumber(anchorY, ly)
-  const boxX = lx - LABEL_PAD_X
-  const boxY = ly - size.fontHeight / 2 - LABEL_PAD_Y
+  const boxX = lx - size.padX
+  const boxY = ly - size.fontHeight / 2 - size.padY
   const boxW = size.width
   const boxH = size.height
   const shelfY = ly + size.fontHeight / 2 + LABEL_SHELF_GAP
@@ -147,22 +163,28 @@ export function computeLabelGeometry({
   let shelf = null
   let leader = null
   if (hasLeader) {
-    // Лидер строго под 45°: горизонтальный вынос равен вертикальному.
-    // Полка под текстом продлевается до точки встречи с 45°-линией.
-    const absDy = Math.abs(shelfY - ay)
-    const centerX = boxX + boxW / 2
-    const rightX = ax + absDy
-    const leftX = ax - absDy
-    const attachX = Math.abs(rightX - centerX) <= Math.abs(leftX - centerX)
-      ? rightX
-      : leftX
-    shelf = {
-      x1: Math.min(boxX, attachX),
-      y1: shelfY,
-      x2: Math.max(boxX + boxW, attachX),
-      y2: shelfY,
+    if (isBadge) {
+      // Плашка без полки: лидер идёт к ближайшей точке её края.
+      const nearest = nearestPointOnRect(ax, ay, { x: boxX, y: boxY, width: boxW, height: boxH })
+      leader = { x1: ax, y1: ay, x2: nearest.x, y2: nearest.y }
+    } else {
+      // Лидер строго под 45°: горизонтальный вынос равен вертикальному.
+      // Полка под текстом продлевается до точки встречи с 45°-линией.
+      const absDy = Math.abs(shelfY - ay)
+      const centerX = boxX + boxW / 2
+      const rightX = ax + absDy
+      const leftX = ax - absDy
+      const attachX = Math.abs(rightX - centerX) <= Math.abs(leftX - centerX)
+        ? rightX
+        : leftX
+      shelf = {
+        x1: Math.min(boxX, attachX),
+        y1: shelfY,
+        x2: Math.max(boxX + boxW, attachX),
+        y2: shelfY,
+      }
+      leader = { x1: ax, y1: ay, x2: attachX, y2: shelfY }
     }
-    leader = { x1: ax, y1: ay, x2: attachX, y2: shelfY }
   }
 
   return {
@@ -170,6 +192,7 @@ export function computeLabelGeometry({
     labelY: ly,
     textBaselineY,
     dominantBaseline,
+    variant: isBadge ? 'badge' : 'shelf',
     textWidth: size.textWidth,
     fontHeight: size.fontHeight,
     boxX,
@@ -269,8 +292,9 @@ function countCurveCrossings(segment, avoidLines, skipLineId) {
   return count
 }
 
-function buildCandidates(anchor, size, gap) {
+function buildCandidates(anchor, size, gap, variant = 'shelf') {
   const w = size.width
+  const h = size.height
   const anchorX = anchor.x
   const anchorY = anchor.y
   const candidates = []
@@ -289,6 +313,17 @@ function buildCandidates(anchor, size, gap) {
     dMin, dMin + 4, dMin + 10, dMin + 18, dMin + 28, dMin + 40,
     dMin + 56, dMin + 76, dMin + 100, dMin + 130, dMin + 165,
   ]
+  if (variant === 'badge') {
+    // Плашка без полки: ставим её по диагонали от якоря, лидер сам придёт
+    // к ближайшей точке края прямоугольника.
+    for (const d of ds) {
+      add(anchorX + d, anchorY - d - h, 0)
+      add(anchorX - d - w, anchorY - d - h, 0)
+      add(anchorX + d, anchorY + d, 0)
+      add(anchorX - d - w, anchorY + d, 0)
+    }
+    return candidates
+  }
   // Смещение полки по вертикали для выноски под 45°: |dx| = |dy| = d.
   // boxY вычисляется из желаемой линии полки: shelfY = ay ± d.
   const boxYForShelf = (shelfY) => (
@@ -331,6 +366,7 @@ export function layoutLabels({
   avoidLines = [],
   gap = 4,
   measureText = null,
+  variant = 'shelf',
 }) {
   const safeBounds = {
     left: finiteNumber(bounds?.left, 0),
@@ -383,7 +419,7 @@ export function layoutLabels({
     if (!item) continue
     const fontSize = normalizeFontSize(item.fontSize)
     const showLeader = item.showLeader !== false
-    const size = getLabelSize(item.text, fontSize, showLeader, measureText)
+    const size = getLabelSize(item.text, fontSize, showLeader, measureText, variant)
     const fixed = item.manual === true || item.fixed === true
     const ax = finiteNumber(item.anchorX, 0)
     const ay = finiteNumber(item.anchorY, 0)
@@ -400,6 +436,7 @@ export function layoutLabels({
         anchorY: ay,
         showLeader,
         measureText,
+        variant,
       })
       occupied.push(geometry.box)
       placedLabelBoxes.push(geometry.box)
@@ -471,8 +508,8 @@ export function layoutLabels({
       if (pointInRect(anchorPoint, box, 1)) return
       if (placedAnchors.some(pa => pointInRect(pa, box, 2))) return
       if (occupied.some(o => rectsOverlap(box, o, gap))) return
-      const labelX = box.x + LABEL_PAD_X
-      const labelY = box.y + LABEL_PAD_Y + size.fontHeight / 2
+      const labelX = box.x + size.padX
+      const labelY = box.y + size.padY + size.fontHeight / 2
       const geometry = computeLabelGeometry({
         text: item.text,
         fontSize,
@@ -482,6 +519,7 @@ export function layoutLabels({
         anchorY: anchor.y,
         showLeader,
         measureText,
+        variant,
       })
       const end = geometry.leader
         ? { x: geometry.leader.x2, y: geometry.leader.y2 }
@@ -539,7 +577,7 @@ export function layoutLabels({
     for (const anchor of anchors) {
       if (placedAnchors.some(pa => Math.hypot(pa.x - anchor.x, pa.y - anchor.y) < 6)) continue
       if (occupied.some(o => pointInRect(anchor, o, 1))) continue
-      const local = buildCandidates(anchor, size, gap)
+      const local = buildCandidates(anchor, size, gap, variant)
       for (const candidate of local) {
         evaluateBox(candidate.x, candidate.y, anchor, candidate.bonus)
       }
@@ -638,8 +676,8 @@ export function layoutLabels({
         safeBounds.top,
         Math.min(safeBounds.bottom - h, fallbackAnchor.y - h - gap),
       )
-      const labelX = fallbackX + LABEL_PAD_X
-      const labelY = fallbackY + LABEL_PAD_Y + size.fontHeight / 2
+      const labelX = fallbackX + size.padX
+      const labelY = fallbackY + size.padY + size.fontHeight / 2
       const geometry = computeLabelGeometry({
         text: item.text,
         fontSize,
@@ -649,6 +687,7 @@ export function layoutLabels({
         anchorY: fallbackAnchor.y,
         showLeader,
         measureText,
+        variant,
       })
       best = {
         box: geometry.box,

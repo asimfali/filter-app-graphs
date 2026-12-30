@@ -152,6 +152,7 @@ export default function FanChartEditorPanel({
   const [autoBindAllSummary, setAutoBindAllSummary] = useState(null)
   const [autoBindAllError, setAutoBindAllError] = useState('')
   const [showStyleEditor, setShowStyleEditor] = useState(false)
+  const [stylePreview, setStylePreview] = useState(null)
   const [showLayerEditor, setShowLayerEditor] = useState(false)
   const [namingCurveId, setNamingCurveId] = useState(null)
   const [snapEnabled, setSnapEnabled] = useState(false)
@@ -173,7 +174,7 @@ export default function FanChartEditorPanel({
     && String(editor.plotScale.chartKey) === String(editor.selectedChart.id)
     ? editor.plotScale
     : null
-  const activeStyle = editor.editorStyle || null
+  const activeStyle = stylePreview ?? editor.editorStyle ?? null
   const activeStylePreset = editor.editorStylePreset || null
   const styleChartHeight = getStyleChartHeight(activeStyle)
   const renderedChartHeight = styleChartHeight
@@ -185,13 +186,14 @@ export default function FanChartEditorPanel({
     editor.selectedChart?.style_links || {},
     'print',
   )
-  const exportStyle = printStyleInfo?.style || activeStyle
+  const exportStyle = printStyleInfo?.style || editor.editorStyle || null
   const exportChartHeight = getStyleChartHeight(exportStyle)
     ? Math.max(120, getStyleChartHeight(exportStyle))
     : editor.chartHeight
   const useExportRenderer = Boolean(
-    printStyleInfo?.preset
-    && String(printStyleInfo.preset.id) !== String(activeStylePreset?.id ?? ''),
+    stylePreview
+    || (printStyleInfo?.preset
+      && String(printStyleInfo.preset.id) !== String(activeStylePreset?.id ?? '')),
   )
   const exportStyleOpts = {
     background: exportStyle?.export?.background || '#ffffff',
@@ -1356,7 +1358,8 @@ export default function FanChartEditorPanel({
         <ChartStyleEditorModal
           editor={editor}
           canWrite={canWrite}
-          onClose={() => setShowStyleEditor(false)}
+          onClose={() => { setShowStyleEditor(false); setStylePreview(null) }}
+          onPreviewStyle={setStylePreview}
         />
       )}
       {showLayerEditor && (

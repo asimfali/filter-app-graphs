@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, fireEvent } from '@testing-library/react'
 import FanChartEditor from '../FanChartEditor'
 import { normalizeAxes, normalizeCalibration, normalizeLayerSettings } from '../../../pages/fanchart/chartConfig'
+import { normalizeChartStyle } from '../../../pages/fanchart/stylePresets'
 import { prepareSvgClone } from '../../../pages/fanchart/exportChart'
 
 const axes = normalizeAxes({
@@ -975,5 +976,81 @@ describe('FanChartEditor — выноски', () => {
     }
     const { container } = setup({ curves: [outsideCurve] })
     expect(container.textContent).not.toContain('n=999')
+  })
+
+  it('рисует зону КПД из efficiency_zone и кривых EFFICIENCY в данных primary X/Y', () => {
+    const zoneAxes = normalizeAxes({
+      primary_x: 'x',
+      primary_y: 'y',
+      items: [
+        { id: 'x', orientation: 'bottom', label: 'Q', unit: '', scale_type: 'linear', min: 0, max: 10 },
+        { id: 'y', orientation: 'left', label: 'Pv', unit: 'Па', scale_type: 'linear', min: 0, max: 100 },
+      ],
+      layer_axes: {
+        PRESSURE: { x_axis: 'x', y_axis: 'y' },
+        EFFICIENCY: { x_axis: 'x', y_axis: 'y' },
+      },
+    })
+    const zoneCurves = [
+      {
+        id: 'e1',
+        curve_type: 'EFFICIENCY',
+        label: 'η=0,8',
+        points: [{ x: 2, y: 10 }, { x: 8, y: 10 }, { x: 8, y: 90 }, { x: 2, y: 90 }],
+      },
+      {
+        id: 'e2',
+        curve_type: 'EFFICIENCY',
+        label: 'η=0,7',
+        points: [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }],
+      },
+    ]
+    const style = normalizeChartStyle({
+      annotations: { show_curve_labels: false, show_annotations: false },
+      efficiency_zone: { enabled: true, threshold: 0.75, fill: '#10B981', opacity: 0.2 },
+    })
+    const { container } = setup({ axes: zoneAxes, curves: zoneCurves, chartStyle: style })
+    const zone = container.querySelector('[data-efficiency-zone="true"]')
+    expect(zone).toBeTruthy()
+    expect(zone.getAttribute('fill')).toBe('#10B981')
+    expect(zone.getAttribute('fill-opacity')).toBe('0.2')
+    const d = zone.getAttribute('d')
+    expect(d.startsWith('M')).toBe(true)
+    expect(d.endsWith(' Z')).toBe(true)
+    // Кривая η=0,7 отсечена порогом: в полигоне 4 вершины кривой η=0,8.
+    expect((d.match(/[ML]/g) || [])).toHaveLength(4)
+    expect(d).not.toContain('NaN')
+  })
+
+  it('не рисует зону КПД при enabled=false', () => {
+    const style = normalizeChartStyle({
+      annotations: { show_curve_labels: false, show_annotations: false },
+      efficiency_zone: { enabled: false, threshold: 0.75 },
+    })
+    const { container } = setup({ chartStyle: style })
+    expect(container.querySelector('[data-efficiency-zone="true"]')).toBeNull()
+  })
+
+  it('предпросмотр рисует badge-плашку, если вариант задан в стиле', () => {
+    const style = normalizeChartStyle({
+      annotations: {
+        label_variant: 'badge',
+        label_border_color: '#38BDF8',
+        label_border_width: 2,
+        label_border_opacity: 0.5,
+        label_backdrop_blur: 8,
+        show_leader: true,
+      },
+      layers: { layers: { PRESSURE: { label_font_size: 20 } } },
+    })
+    const { container } = setup({ curves: [pressure], chartStyle: style })
+    const rect = [...container.querySelectorAll('rect')]
+      .find(el => el.getAttribute('data-label-variant') === 'badge')
+    expect(rect).toBeTruthy()
+    expect(rect.getAttribute('rx')).toBe('6')
+    expect(rect.getAttribute('stroke')).toBe('#38BDF8')
+    expect(rect.getAttribute('stroke-width')).toBe('2')
+    expect(container.querySelector('[data-leader-shelf="true"]')).toBeNull()
+    expect(container.querySelector('[data-leader="true"]')).toBeTruthy()
   })
 })

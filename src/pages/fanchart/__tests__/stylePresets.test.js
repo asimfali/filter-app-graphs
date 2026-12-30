@@ -6,7 +6,9 @@ import {
   defaultChartStyle,
   getStyleAnnotationConfig,
   getStyleChartHeight,
+  mergeChartStyleOverrides,
   normalizeChartStyle,
+  resolveChartThemeStyle,
   resolveStyleForPurpose,
   styleToAxesStyle,
 } from '../stylePresets'
@@ -203,5 +205,158 @@ describe('stylePresets — нормализация и применение', ()
     a.layers.layers.PRESSURE.color = '#abcdef'
     const b = defaultChartStyle()
     expect(b.layers.layers.PRESSURE.color).not.toBe('#abcdef')
+  })
+})
+
+describe('stylePresets — светлая/тёмная темы', () => {
+  it('нормализует dark как отличия, мержит рекурсивно и идемпотентен', () => {
+    const style = normalizeChartStyle({
+      canvas: { background: '#F8FAFC', chart_height: 400 },
+      grid: { color: '#d1d5db' },
+      annotations: { label_background: '#ffffff', show_leader: true },
+      efficiency_zone: { enabled: true, threshold: 0.8, fill: '#10B981', opacity: 0.2 },
+      dark: {
+        canvas: { background: '#0F172A' },
+        grid: { color: '#334155' },
+        annotations: { label_background: 'rgba(15,23,42,0.82)', show_leader: false },
+        efficiency_zone: { opacity: 0.25 },
+      },
+    })
+    expect(style.canvas.background).toBe('#F8FAFC')
+    expect(style.canvas.chart_height).toBe(400)
+    // В dark только отличия, без полной копии светлой темы.
+    expect(style.dark).toEqual({
+      canvas: { background: '#0F172A' },
+      grid: { color: '#334155' },
+      annotations: { label_background: 'rgba(15,23,42,0.82)', show_leader: false },
+      efficiency_zone: { opacity: 0.25 },
+    })
+    // Повторная нормализация (сохранение/загрузка) ничего не теряет.
+    expect(normalizeChartStyle(style)).toEqual(style)
+
+    const dark = resolveChartThemeStyle(style, 'dark')
+    expect(dark.canvas.background).toBe('#0F172A')
+    expect(dark.canvas.chart_height).toBe(400)
+    expect(dark.grid.color).toBe('#334155')
+    expect(dark.annotations.label_background).toBe('rgba(15,23,42,0.82)')
+    expect(dark.annotations.show_leader).toBe(false)
+    // Незатронутые поля наследуются из светлой темы.
+    expect(dark.annotations.show_annotations).toBe(true)
+    expect(dark.efficiency_zone).toEqual({
+      enabled: true, threshold: 0.8, fill: '#10B981', opacity: 0.25,
+    })
+    expect(dark.dark).toBeUndefined()
+
+    const light = resolveChartThemeStyle(style, 'light')
+    expect(light.canvas.background).toBe('#F8FAFC')
+    expect(light.dark).toBeUndefined()
+  })
+
+  it('в dark массивы заменяются целиком, вложенные объекты мержатся по ключам', () => {
+    const style = normalizeChartStyle({
+      layers: {
+        order: ['PRESSURE', 'POWER'],
+        layers: { PRESSURE: { color: '#111111' } },
+      },
+      dark: {
+        layers: {
+          order: ['POWER', 'PRESSURE'],
+          layers: { PRESSURE: { color: '#F8FAFC' } },
+        },
+      },
+    })
+    const dark = resolveChartThemeStyle(style, 'dark')
+    expect(dark.layers.order.slice(0, 2)).toEqual(['POWER', 'PRESSURE'])
+    // Массив сохранён в отличиях целиком, а не по индексам.
+    expect(style.dark.layers.order).toEqual(dark.layers.order)
+    expect(style.dark.layers.layers.PRESSURE).toEqual({ color: '#F8FAFC' })
+    // Остальные слои и их поля не попали в dark и наследуются.
+    expect(dark.layers.layers.EFFICIENCY.color).toBe(style.layers.layers.EFFICIENCY.color)
+    expect(dark.layers.layers.PRESSURE.visible).toBe(style.layers.layers.PRESSURE.visible)
+
+    expect(mergeChartStyleOverrides(
+      { a: { b: 1, c: 2 }, arr: [1, 2] },
+      { a: { b: 3 }, arr: [9] },
+    )).toEqual({ a: { b: 3, c: 2 }, arr: [9] })
+  })
+
+  it('пустой или совпадающий со светлой темой dark не сохраняется', () => {
+    expect(normalizeChartStyle({ dark: {} }).dark).toBeUndefined()
+    expect(normalizeChartStyle({
+      dark: { canvas: { background: '#ffffff' } },
+    }).dark).toBeUndefined()
+  })
+})
+
+describe('stylePresets — badge-подписи и зона КПД', () => {
+  it('label_variant: badge по умолчанию для site, shelf для editor/print, явное значение уважается', () => {
+    const style = normalizeChartStyle({})
+    expect(style.annotations.label_variant).toBeUndefined()
+    expect(getStyleAnnotationConfig(style, 'site').labelVariant).toBe('badge')
+    expect(getStyleAnnotationConfig(style, 'editor').labelVariant).toBe('shelf')
+    expect(getStyleAnnotationConfig(style, 'print').labelVariant).toBe('shelf')
+    expect(getStyleAnnotationConfig(style).labelVariant).toBe('shelf')
+
+    const explicit = normalizeChartStyle({ annotations: { label_variant: 'badge' } })
+    expect(explicit.annotations.label_variant).toBe('badge')
+    expect(getStyleAnnotationConfig(explicit, 'editor').labelVariant).toBe('badge')
+    const shelfForSite = normalizeChartStyle({ annotations: { label_variant: 'shelf' } })
+    expect(getStyleAnnotationConfig(shelfForSite, 'site').labelVariant).toBe('shelf')
+    expect(normalizeChartStyle({
+      annotations: { label_variant: 'unknown' },
+    }).annotations.label_variant).toBeUndefined()
+  })
+
+  it('нормализует рамку и размытие badge и отдаёт их в getStyleAnnotationConfig', () => {
+    const style = normalizeChartStyle({
+      annotations: {
+        label_variant: 'badge',
+        label_border_color: '#38BDF8',
+        label_border_width: 99,
+        label_border_opacity: 2,
+        label_backdrop_blur: -3,
+        label_background: 'rgba(15,23,42,0.82)',
+        label_background_opacity: 0.5,
+      },
+    })
+    expect(style.annotations.label_border_color).toBe('#38BDF8')
+    expect(style.annotations.label_border_width).toBe(10)
+    expect(style.annotations.label_border_opacity).toBe(1)
+    expect(style.annotations.label_backdrop_blur).toBe(0)
+    const config = getStyleAnnotationConfig(style, 'site')
+    expect(config.labelVariant).toBe('badge')
+    expect(config.labelBorderColor).toBe('#38BDF8')
+    expect(config.labelBorderWidth).toBe(10)
+    expect(config.labelBorderOpacity).toBe(1)
+    expect(config.labelBackdropBlur).toBe(0)
+    expect(config.labelBackground).toBe('rgba(15,23,42,0.82)')
+    expect(config.labelBackgroundOpacity).toBe(0.5)
+
+    const defaults = getStyleAnnotationConfig(normalizeChartStyle({}), 'site')
+    expect(defaults.labelBorderColor).toBe('')
+    expect(defaults.labelBorderWidth).toBe(1)
+    expect(defaults.labelBorderOpacity).toBe(0.35)
+    expect(defaults.labelBackdropBlur).toBe(4)
+  })
+
+  it('efficiency_zone: дефолты, клампы и полигон не хранится в пресете', () => {
+    const style = normalizeChartStyle({})
+    expect(style.efficiency_zone).toEqual({
+      enabled: true, threshold: 0.75, fill: '#10B981', opacity: 0.12,
+    })
+    const clamped = normalizeChartStyle({
+      efficiency_zone: {
+        enabled: false,
+        threshold: 2,
+        fill: '#34D399',
+        opacity: -1,
+        polygon: [[1, 2], [3, 4]],
+      },
+    })
+    expect(clamped.efficiency_zone).toEqual({
+      enabled: false, threshold: 1, fill: '#34D399', opacity: 0,
+    })
+    expect(clamped.efficiency_zone.polygon).toBeUndefined()
+    expect(clamped.dark).toBeUndefined()
   })
 })

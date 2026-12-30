@@ -280,4 +280,49 @@ describe('ChartAxes и LeaderLabel — стили', () => {
     expect(geometry.boxY).toBeLessThan(86 - 17)
     expect(geometry.boxY + geometry.boxH).toBeGreaterThan(86 + 5)
   })
+
+  it('LeaderLabel в badge-режиме рисует скруглённую плашку с рамкой и размытием, без полки', () => {
+    const geometry = computeLabelGeometry({
+      text: 'n=1380 об/мин',
+      fontSize: 20,
+      labelX: 100,
+      labelY: 80,
+      anchorX: 100,
+      anchorY: 150,
+      showLeader: true,
+      variant: 'badge',
+    })
+    const { container } = render(
+      <svg>
+        <LeaderLabel
+          text="n=1380 об/мин"
+          fontSize={20}
+          labelX={geometry.labelX}
+          labelY={geometry.labelY}
+          anchorX={geometry.anchor.x}
+          anchorY={geometry.anchor.y}
+          geometry={geometry}
+          variant="badge"
+          borderColor="#38BDF8"
+          borderWidth={2}
+          borderOpacity={0.5}
+          backdropBlur={8}
+          backingFill="rgba(15,23,42,0.82)"
+          backingOpacity={0.8}
+        />
+      </svg>,
+    )
+    const rect = container.querySelector('rect[data-label-variant="badge"]')
+    expect(rect).toBeTruthy()
+    expect(rect.getAttribute('rx')).toBe('6')
+    expect(rect.getAttribute('stroke')).toBe('#38BDF8')
+    expect(rect.getAttribute('stroke-width')).toBe('2')
+    expect(rect.getAttribute('stroke-opacity')).toBe('0.5')
+    expect(rect.getAttribute('fill')).toBe('rgba(15,23,42,0.82)')
+    expect(rect.style.backdropFilter || rect.style.webkitBackdropFilter).toContain('blur(8px)')
+    // В badge нет горизонтальной полки, но лидер и текст на месте.
+    expect(container.querySelector('[data-leader-shelf="true"]')).toBeNull()
+    expect(container.querySelector('[data-leader="true"]')).toBeTruthy()
+    expect(container.querySelector('text')).toBeTruthy()
+  })
 })
