@@ -1160,17 +1160,26 @@ export default function FanChartEditor({
   const operatingColor = (op) => (
     op.is_target ? '#f97316' : op.in_working_zone !== false ? '#0891b2' : '#ef4444'
   )
+  // Фон холста в предпросмотре: отдельный слой, чтобы opacity меняла только
+  // заливку, а не прозрачность всего графика. Экспорт использует собственный
+  // export.background и в этот слой не заглядывает.
+  const canvasBackground = chartStyle?.canvas?.background || '#ffffff'
+  const canvasBackgroundOpacityRaw = Number(chartStyle?.canvas?.background_opacity)
+  const canvasBackgroundOpacity = Number.isFinite(canvasBackgroundOpacityRaw)
+    ? Math.max(0, Math.min(1, canvasBackgroundOpacityRaw))
+    : 1
 
   return (
     <div
-      className="bg-white rounded-xl border border-gray-200 p-2 relative shrink-0"
-      style={{
-        width: renderWidth + 18,
-        ...(chartStyle?.canvas?.background
-          ? { backgroundColor: chartStyle.canvas.background }
-          : {}),
-      }}
+      className="isolate rounded-xl border border-gray-200 p-2 relative shrink-0"
+      style={{ width: renderWidth + 18 }}
     >
+      <div
+        aria-hidden="true"
+        data-chart-background="true"
+        className="pointer-events-none absolute inset-0 -z-10 rounded-xl"
+        style={{ backgroundColor: canvasBackground, opacity: canvasBackgroundOpacity }}
+      />
       <div className="absolute top-3 right-3 z-10 flex items-center gap-1">
         <button
           type="button"

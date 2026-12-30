@@ -1053,4 +1053,36 @@ describe('FanChartEditor — выноски', () => {
     expect(container.querySelector('[data-leader-shelf="true"]')).toBeNull()
     expect(container.querySelector('[data-leader="true"]')).toBeTruthy()
   })
+
+  it('применяет фон и прозрачность холста отдельным слоем, не затрагивая SVG', () => {
+    const style = normalizeChartStyle({
+      canvas: { background: '#123456', background_opacity: 0.35 },
+    })
+    const { container } = setup({ chartStyle: style })
+    const background = container.querySelector('[data-chart-background="true"]')
+    expect(background).toBeTruthy()
+    expect(background.style.backgroundColor).not.toBe('')
+    expect(background.style.opacity).toBe('0.35')
+    // Прозрачность живёт только на слое фона: контейнер и SVG непрозрачны.
+    expect(container.firstElementChild.style.opacity).toBe('')
+    expect(container.firstElementChild.style.backgroundColor).toBe('')
+    expect(container.querySelector('svg').style.opacity).toBe('')
+  })
+
+  it('фон холста с прозрачностью 0 полностью скрыт, но SVG остаётся', () => {
+    const style = normalizeChartStyle({
+      canvas: { background: '#123456', background_opacity: 0 },
+    })
+    const { container } = setup({ chartStyle: style })
+    const background = container.querySelector('[data-chart-background="true"]')
+    expect(background.style.opacity).toBe('0')
+    expect(container.querySelector('svg')).toBeTruthy()
+  })
+
+  it('без стиля фон холста остаётся белым и непрозрачным', () => {
+    const { container } = setup()
+    const background = container.querySelector('[data-chart-background="true"]')
+    expect(background.style.opacity).toBe('1')
+    expect(background.style.backgroundColor).not.toBe('')
+  })
 })
