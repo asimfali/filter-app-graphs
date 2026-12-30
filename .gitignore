@@ -1,3 +1,4 @@
 node_modules
 dist
 /status/summary.md
+.idea/
